@@ -83,9 +83,30 @@ async function apiRequest(url, options = {}) {
             data = await response.text();
         }
 
+        const looksLikeHtml = typeof data === 'string' && /<(!DOCTYPE|html|head|body)/i.test(data);
+
         if (!response.ok) {
-            const errMsg = typeof data === 'string' ? data : (data.error || JSON.stringify(data));
+            let errMsg;
+            if (looksLikeHtml) {
+                if (response.status === 413) {
+                    errMsg = 'Uploaded files are too large (max 4 MB total). Please use smaller files or images.';
+                } else if (response.status === 401) {
+                    errMsg = 'Your session has expired. Please sign in again.';
+                } else if (response.status === 504 || response.status === 502) {
+                    errMsg = 'Server timed out while processing your request. Please try again.';
+                } else {
+                    errMsg = `Server error (HTTP ${response.status}). Please refresh and try again.`;
+                }
+            } else {
+                errMsg = typeof data === 'string' ? data : (data.error || JSON.stringify(data));
+            }
             const err = new Error(errMsg || 'Server request failed');
+            err.status = response.status;
+            throw err;
+        }
+
+        if (looksLikeHtml) {
+            const err = new Error('Unexpected HTML response from server. Please refresh and sign in again.');
             err.status = response.status;
             throw err;
         }

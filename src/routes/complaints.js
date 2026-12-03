@@ -15,20 +15,37 @@ const upload = multer({
     storage: storage,
     limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit
     fileFilter: function (req, file, cb) {
-        const allowedExts = /\.(jpeg|jpg|png|gif|pdf|docx|txt)$/i;
-        const allowedMimes = /jpeg|jpg|png|gif|pdf|officedocument|msword|plain|octet-stream/;
-        const extOk = allowedExts.test(file.originalname);
-        const mimeOk = allowedMimes.test(file.mimetype);
-        // Accept if extension is valid (browsers sometimes send generic mime types)
+        const allowedExts = /\.(jpeg|jpg|png|gif|webp|jfif|bmp|heic|heif|pdf|doc|docx|txt)$/i;
+        const allowedMimes = /jpeg|jpg|png|gif|webp|bmp|heic|heif|pdf|officedocument|msword|plain|octet-stream/;
+        const extOk = allowedExts.test(file.originalname || '');
+        const mimeOk = allowedMimes.test(file.mimetype || '');
+        // Accept if extension or mime type is valid
         if (extOk || mimeOk) {
             return cb(null, true);
         }
-        cb(new Error('Only JPEG, PNG, GIF, PDF, DOCX, and TXT files are allowed.'));
+        cb(new Error('Unsupported file type. Please upload JPEG, PNG, GIF, WEBP, PDF, DOCX, or TXT files.'));
     }
 });
 
+// Wrapper so Multer errors always return JSON instead of HTML error pages
+const uploadFieldsMiddleware = (req, res, next) => {
+    const mw = upload.fields([
+        { name: 'attachment', maxCount: 1 },
+        { name: 'low_income_cert', maxCount: 1 },
+        { name: 'national_id', maxCount: 1 },
+        { name: 'court_fee_receipt', maxCount: 1 }
+    ]);
+    mw(req, res, (err) => {
+        if (err) {
+            const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+            return res.status(status).json({ error: err.message || 'File upload failed.' });
+        }
+        next();
+    });
+};
+
 // File Complaint
-router.post('/', requireLogin, upload.fields([{ name: 'attachment', maxCount: 1 }, { name: 'low_income_cert', maxCount: 1 }, { name: 'national_id', maxCount: 1 }, { name: 'court_fee_receipt', maxCount: 1 }]), async (req, res) => {
+router.post('/', requireLogin, uploadFieldsMiddleware, async (req, res) => {
     const {
         title, category, court_name, court_address, case_number, hearing_date, complainant_name, respondent_name, complainant_address, description,
         complainant_phone, complainant_country, complainant_region, complainant_woreda, complainant_kebele, complainant_language,
@@ -109,21 +126,27 @@ router.post('/', requireLogin, upload.fields([{ name: 'attachment', maxCount: 1 
         // Increment permanent JSON blob counter (survives Vercel cold starts)
         await db.incrementFiledCount().catch(err => console.error('[Stats] Failed to increment filed count:', err.message));
 
-        // Sync complaint object to cms_complaints.json in Vercel Blob
-        const newComplaint = await db.get('SELECT * FROM complaints WHERE id = ?', [result.id]);
+        // Sync complaint object to Vercel Blob (include complainant_name/email for immediate display across workers)
+        const newComplaint = await db.get(
+            `SELECT c.*, COALESCE(u.username, 'Anonymous') as complainant_name, u.email as complainant_email
+             FROM complaints c
+             LEFT JOIN users u ON c.user_id = u.id
+             WHERE c.id = ?`,
+            [result.id]
+        );
         if (newComplaint) {
             await db.syncComplaintToBlob(newComplaint).catch(err => console.error('[Blob] Failed to sync new complaint:', err.message));
         }
 
-        // Await notification so Vercel doesn't kill the background task
-        await notifications.notifyNewComplaint(result.id).catch(err => console.error('notifyNewComplaint failed', err));
-
-        // Notify respondent of the newly filed complaint via official email & telegram
-        await notifications.notifyRespondentOfComplaint(result.id).catch(err => console.error('notifyRespondentOfComplaint failed:', err.message || err));
-
-        // Create persistent in-app notifications for ALL staff (Clerk, Judge, Admin)
-        // so they see the new complaint in their notification panel immediately
-        await notifications.notifyStaffNewComplaint(result.id).catch(err => console.error('notifyStaffNewComplaint failed', err));
+        // Dispatch notifications concurrently with a 4.5s timeout cap so Vercel never times out with 504 HTML
+        await Promise.race([
+            Promise.allSettled([
+                notifications.notifyNewComplaint(result.id).catch(err => console.error('notifyNewComplaint failed', err)),
+                notifications.notifyRespondentOfComplaint(result.id).catch(err => console.error('notifyRespondentOfComplaint failed:', err.message || err)),
+                notifications.notifyStaffNewComplaint(result.id).catch(err => console.error('notifyStaffNewComplaint failed', err))
+            ]),
+            new Promise(resolve => setTimeout(resolve, 4500))
+        ]);
 
         res.status(201).json({
             message: 'Complaint submitted successfully!',

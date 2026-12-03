@@ -94,8 +94,20 @@ function setupDashboardView() {
         if (workspace) workspace.style.gridTemplateColumns = '1fr';
     }
 
-    // Load stats & tickets
-    refreshDashboardData();
+    // Support deep link from landing page (?action=new&lang=...)
+    const urlParams = new URLSearchParams(window.location.search);
+    const urlLang = urlParams.get('lang');
+    if (urlLang && ['en', 'am', 'om'].includes(urlLang) && !isStaff) {
+        selectWizardLanguage(urlLang);
+    }
+
+    if (urlParams.get('action') === 'new' && !isStaff) {
+        switchNav('new');
+        setMobNavActive('mob-nav-new');
+    } else {
+        // Load stats & tickets
+        refreshDashboardData();
+    }
 
     // Auto-refresh dashboard every 30 seconds so newly filed complaints
     // appear for all actors without needing a manual page reload.
@@ -103,7 +115,7 @@ function setupDashboardView() {
     dashboardRefreshTimer = setInterval(() => {
         // Skip refresh while details pane is open to avoid disrupting the user.
         if (!currentComplaintId) {
-            refreshDashboardData();
+            refreshDashboardData(true);
         }
     }, 30000);
 
@@ -114,7 +126,7 @@ function setupDashboardView() {
 }
 
 // Fetch stats and lists
-async function refreshDashboardData() {
+async function refreshDashboardData(silent = false) {
     const role = currentUser?.role?.toUpperCase();
     const isStaff = ['ADMIN', 'CLERK', 'JUDGE'].includes(role);
     if (isStaff) {
@@ -123,7 +135,7 @@ async function refreshDashboardData() {
         // Citizens also load all filed complaints via the shared stats endpoint
         await calculateComplainantMetrics();
     }
-    await loadComplaintsList();
+    await loadComplaintsList(silent);
 }
 
 // Compile metrics from citizen's own complaints via the permanent stats endpoint
@@ -241,14 +253,16 @@ function renderPriorityAnalytics(breakdown) {
 // (duplicate calculateComplainantMetrics removed — using correct version above)
 
 // Fetch lists of complaints matching filter requirements
-async function loadComplaintsList() {
+async function loadComplaintsList(silent = false) {
     const container = document.getElementById('complaints-list');
     const searchVal = document.getElementById('search-input').value;
     const categoryVal = document.getElementById('filter-category').value;
     const statusVal = document.getElementById('filter-status').value;
     const regionVal = document.getElementById('filter-region') ? document.getElementById('filter-region').value : '';
 
-    container.innerHTML = '<div class="no-complaints">Filtering issues database...</div>';
+    if (!silent) {
+        container.innerHTML = '<div class="no-complaints">Loading complaints...</div>';
+    }
 
     try {
         // Construct query parameters
@@ -325,7 +339,9 @@ async function loadComplaintsList() {
             container.appendChild(card);
         });
     } catch (error) {
-        container.innerHTML = `<div class="no-complaints error">Failed to synchronize logs from system API: ${error.message}</div>`;
+        if (!silent) {
+            container.innerHTML = `<div class="no-complaints error">Failed to synchronize logs from system API: ${error.message}</div>`;
+        }
     }
 }
 
@@ -460,7 +476,7 @@ async function openDetailsInspector(id) {
             if (orders && orders.length > 0) {
                 document.getElementById('inspector-orders-section').classList.remove('hidden');
                 ordersContainer.innerHTML = orders.map(o => `
-                    <div style="background:var(--bg-main, #15171e); border-left:3px solid var(--primary, #7c69ef); padding:0.75rem; border-radius:6px;">
+                    <div style="background:#ffffff; border:1px solid #e2e8f0; border-left:3px solid var(--primary, #6366f1); padding:0.75rem; border-radius:6px;">
                         <div style="font-weight:600; font-size:0.95rem; margin-bottom:0.25rem;">${escapeHTML(o.order_type)}</div>
                         <div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:0.4rem;">${formatDate(o.created_at)} — Judge: ${escapeHTML(o.judge_name)}</div>
                         <div style="font-size:0.88rem; color:var(--text-main);">${escapeHTML(o.order_details)}</div>
@@ -940,11 +956,30 @@ async function handleFileComplaint(event) {
     const respondentKebele = document.getElementById('comp-respondent-kebele')?.value || '';
     const respondentLanguage = document.getElementById('comp-respondent-language')?.value || '';
 
+    // Explicit step-by-step required field check (safe with novalidate across all desktop/mobile browsers)
+    const requiredSteps = [
+        { step: 2, ids: ['comp-category', 'comp-court-name', 'comp-court-address'] },
+        { step: 3, ids: ['comp-complainant-name', 'comp-complainant-country', 'comp-complainant-region', 'comp-complainant-woreda', 'comp-complainant-address', 'comp-respondent-name', 'comp-respondent-phone', 'comp-respondent-country', 'comp-respondent-region', 'comp-respondent-woreda'] },
+        { step: 4, ids: ['comp-title', 'comp-description'] }
+    ];
+    for (const grp of requiredSteps) {
+        for (const id of grp.ids) {
+            const el = document.getElementById(id);
+            if (el && (!el.value || !String(el.value).trim())) {
+                nextWizardStep(grp.step);
+                el.focus();
+                showToast('Please complete all required fields before submitting.', true);
+                return;
+            }
+        }
+    }
+
     const fileInput = document.getElementById('comp-attachment');
     const certInput = document.getElementById('comp-low-income-cert');
     const nationalIdInput = document.getElementById('comp-national-id');
     const feeReceiptInput = document.getElementById('comp-fee-receipt');
     const paymentMethodEl = document.querySelector('input[name="comp_payment_method"]:checked');
+    const feeOptionEl = document.querySelector('input[name="fee-option"]:checked');
     const submitBtn = event.target.querySelector('button[type="submit"]');
 
     if (!nationalIdInput || !nationalIdInput.files || nationalIdInput.files.length === 0) {
@@ -953,60 +988,78 @@ async function handleFileComplaint(event) {
         return;
     }
 
-    if (!feeReceiptInput || !feeReceiptInput.files || feeReceiptInput.files.length === 0) {
-        showToast('Court fee payment receipt (or waiver certificate) is required.', true);
+    const isWaiver = feeOptionEl && feeOptionEl.value === 'waiver';
+    const hasFeeReceipt = feeReceiptInput && feeReceiptInput.files && feeReceiptInput.files.length > 0;
+    const hasWaiverCert = certInput && certInput.files && certInput.files.length > 0;
+
+    if (!hasFeeReceipt && !(isWaiver && hasWaiverCert)) {
+        showToast('Court fee payment receipt (or low-income waiver certificate) is required.', true);
         nextWizardStep(6);
         return;
-    }
-
-    const formData = new FormData();
-    formData.append('title', title);
-    formData.append('category', category);
-    formData.append('court_name', courtName);
-    formData.append('court_address', courtAddress);
-    formData.append('case_number', caseNumber);
-    formData.append('hearing_date', hearingDate);
-    formData.append('complainant_name', complainantName);
-    formData.append('respondent_name', respondentName);
-    formData.append('complainant_address', complainantAddress);
-    formData.append('description', description);
-
-    formData.append('complainant_phone', complainantPhone);
-    formData.append('complainant_country', complainantCountry);
-    formData.append('complainant_region', complainantRegion);
-    formData.append('complainant_woreda', complainantWoreda);
-    formData.append('complainant_kebele', complainantKebele);
-    formData.append('complainant_language', complainantLanguage);
-
-    formData.append('respondent_phone', respondentPhone);
-    formData.append('respondent_email', respondentEmail);
-    formData.append('respondent_country', respondentCountry);
-    formData.append('respondent_region', respondentRegion);
-    formData.append('respondent_woreda', respondentWoreda);
-    formData.append('respondent_kebele', respondentKebele);
-    formData.append('respondent_language', respondentLanguage);
-
-    formData.append('national_id', nationalIdInput.files[0]);
-
-    if (paymentMethodEl) {
-        formData.append('court_fee_method', paymentMethodEl.value);
-    }
-
-    if (feeReceiptInput && feeReceiptInput.files && feeReceiptInput.files.length > 0) {
-        formData.append('court_fee_receipt', feeReceiptInput.files[0]);
-    }
-
-    if (fileInput && fileInput.files && fileInput.files.length > 0) {
-        formData.append('attachment', fileInput.files[0]);
-    }
-
-    if (certInput && certInput.files && certInput.files.length > 0) {
-        formData.append('low_income_cert', certInput.files[0]);
     }
 
     try {
         submitBtn.disabled = true;
         submitBtn.classList.add('loading');
+
+        // Compress large images on client so desktop high-res scans stay within Vercel's 4.5MB payload limit
+        const nidFile = await compressImageIfNeeded(nationalIdInput.files[0]);
+        const receiptFile = hasFeeReceipt ? await compressImageIfNeeded(feeReceiptInput.files[0]) : null;
+        const attFile = (fileInput && fileInput.files && fileInput.files.length > 0) ? await compressImageIfNeeded(fileInput.files[0]) : null;
+        const certFile = hasWaiverCert ? await compressImageIfNeeded(certInput.files[0]) : null;
+
+        const totalBytes = [nidFile, receiptFile, attFile, certFile].reduce((sum, f) => sum + (f ? f.size : 0), 0);
+        if (totalBytes > 4.2 * 1024 * 1024) {
+            showToast('Total attached files exceed 4.2 MB. Please compress or choose smaller PDF/image files.', true);
+            return;
+        }
+
+        const formData = new FormData();
+        formData.append('title', title);
+        formData.append('category', category);
+        formData.append('court_name', courtName);
+        formData.append('court_address', courtAddress);
+        formData.append('case_number', caseNumber);
+        formData.append('hearing_date', hearingDate);
+        formData.append('complainant_name', complainantName);
+        formData.append('respondent_name', respondentName);
+        formData.append('complainant_address', complainantAddress);
+        formData.append('description', description);
+
+        formData.append('complainant_phone', complainantPhone);
+        formData.append('complainant_country', complainantCountry);
+        formData.append('complainant_region', complainantRegion);
+        formData.append('complainant_woreda', complainantWoreda);
+        formData.append('complainant_kebele', complainantKebele);
+        formData.append('complainant_language', complainantLanguage);
+
+        formData.append('respondent_phone', respondentPhone);
+        formData.append('respondent_email', respondentEmail);
+        formData.append('respondent_country', respondentCountry);
+        formData.append('respondent_region', respondentRegion);
+        formData.append('respondent_woreda', respondentWoreda);
+        formData.append('respondent_kebele', respondentKebele);
+        formData.append('respondent_language', respondentLanguage);
+
+        formData.append('national_id', nidFile);
+
+        if (paymentMethodEl) {
+            formData.append('court_fee_method', paymentMethodEl.value);
+        }
+
+        if (receiptFile) {
+            formData.append('court_fee_receipt', receiptFile);
+        } else if (certFile) {
+            formData.append('court_fee_receipt', certFile);
+        }
+
+        if (attFile) {
+            formData.append('attachment', attFile);
+        }
+
+        if (certFile) {
+            formData.append('low_income_cert', certFile);
+        }
 
         await apiRequest('/api/complaints', {
             method: 'POST',
@@ -1017,16 +1070,18 @@ async function handleFileComplaint(event) {
 
         // Reset form fields
         event.target.reset();
-        document.getElementById('file-name-info').classList.add('hidden');
-        document.getElementById('nid-file-name-info').classList.add('hidden');
-        document.getElementById('upload-instruction').textContent = 'Drop files here or click to upload';
+        document.getElementById('file-name-info')?.classList.add('hidden');
+        document.getElementById('nid-file-name-info')?.classList.add('hidden');
+        const payDisplay = document.getElementById('citizen-payment-code-display');
+        if (payDisplay) payDisplay.style.display = 'none';
+        const uploadInst = document.getElementById('upload-instruction');
+        if (uploadInst) uploadInst.textContent = 'Drop file here (PDF, Images, DOCX, TXT)';
 
-        // Return to wizard step 1
+        // Return to wizard step 1, update metrics, and show submitted complaints list
         selectWizardLanguage(activeLang);
         nextWizardStep(1);
-
-        // Reload list and counters
-        await refreshDashboardData();
+        await calculateComplainantMetrics();
+        switchNav('complaints');
     } catch (error) {
         showToast(error.message || 'Failed to submit concern ticket.', true);
     } finally {
@@ -1085,6 +1140,50 @@ function generateCitizenPaymentCode() {
     `;
 }
 
+// Automatically compress large image files (> 500 KB) on client before upload
+function compressImageIfNeeded(file) {
+    return new Promise((resolve) => {
+        if (!file || !file.type || !file.type.startsWith('image/') || file.type === 'image/gif' || file.size <= 500 * 1024) {
+            return resolve(file);
+        }
+        const reader = new FileReader();
+        reader.onload = (e) => {
+            const img = new Image();
+            img.onload = () => {
+                const MAX_DIM = 1600;
+                let width = img.width;
+                let height = img.height;
+                if (width > MAX_DIM || height > MAX_DIM) {
+                    if (width > height) {
+                        height = Math.round((height * MAX_DIM) / width);
+                        width = MAX_DIM;
+                    } else {
+                        width = Math.round((width * MAX_DIM) / height);
+                        height = MAX_DIM;
+                    }
+                }
+                const canvas = document.createElement('canvas');
+                canvas.width = width;
+                canvas.height = height;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(img, 0, 0, width, height);
+                canvas.toBlob((blob) => {
+                    if (blob && blob.size < file.size) {
+                        const baseName = (file.name || 'upload').replace(/\.[^.]+$/, '');
+                        resolve(new File([blob], baseName + '.jpg', { type: 'image/jpeg' }));
+                    } else {
+                        resolve(file);
+                    }
+                }, 'image/jpeg', 0.78);
+            };
+            img.onerror = () => resolve(file);
+            img.src = e.target.result;
+        };
+        reader.onerror = () => resolve(file);
+        reader.readAsDataURL(file);
+    });
+}
+
 // Inform complainant which file is selected in styling wrapper
 function fileSelectedNotify(input, infoId = 'file-name-info', textId = 'upload-instruction') {
     const info = document.getElementById(infoId);
@@ -1123,6 +1222,7 @@ function switchNav(tab, overrideStatus = null) {
 
     if (tab === 'dashboard') {
         document.getElementById('nav-dashboard')?.classList.add('active');
+        setMobNavActive('mob-nav-dashboard');
         statusFilter.value = '';
         titleEl.textContent = 'Overview';
 
@@ -1140,6 +1240,7 @@ function switchNav(tab, overrideStatus = null) {
         }
     } else if (tab === 'complaints') {
         document.getElementById('nav-all-complaints')?.classList.add('active');
+        setMobNavActive('mob-nav-complaints');
 
         if (overrideStatus !== null) {
             statusFilter.value = overrideStatus;
@@ -1166,6 +1267,7 @@ function switchNav(tab, overrideStatus = null) {
         window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (tab === 'new' && (!isStaff)) {
         document.getElementById('nav-new-complaint')?.classList.add('active');
+        setMobNavActive('mob-nav-new');
         titleEl.textContent = 'Submit New Ticket';
 
         document.getElementById('metrics-panel').classList.add('hidden');

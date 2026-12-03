@@ -62,16 +62,48 @@ async function handleLogin(event) {
             body: JSON.stringify({ loginIdentifier, password })
         });
 
-        showToast('Logged in successfully! Redirecting...', false);
+        showAuthFeedback('Logged in successfully! Redirecting...', false);
         setTimeout(() => {
             window.location.href = response.redirectUrl || '/dashboard.html';
         }, 1200);
     } catch (error) {
-        showToast(error.message || 'Login failed. Please try again.', true);
+        showAuthFeedback(error.message || 'Login failed. Please try again.', true);
     } finally {
         submitBtn.disabled = false;
         submitBtn.classList.remove('loading');
     }
+}
+
+// Validate strong password policy: >= 8 chars, >= 1 lowercase, >= 1 special char
+function validateStrongPassword(password) {
+    const errors = [];
+    if (!password || password.length < 8) errors.push('at least 8 characters');
+    if (!/[a-z]/.test(password || '')) errors.push('at least 1 lowercase letter');
+    if (!/[^A-Za-z0-9\s]/.test(password || '')) errors.push('at least 1 special character (e.g. !@#$%)');
+    return errors;
+}
+
+function showAuthFeedback(message, isError = false) {
+    showToast(message, isError);
+    const cardToast = document.getElementById('card-toast');
+    if (cardToast) {
+        cardToast.textContent = message;
+        cardToast.className = 'toast-card ' + (isError ? 'error' : 'success');
+    }
+}
+
+function updateRegPasswordChecklist(password) {
+    const setRule = (id, passed) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.style.color = passed ? '#15803d' : '#64748b';
+        el.style.fontWeight = passed ? '600' : '400';
+        const icon = el.querySelector('.pw-icon');
+        if (icon) icon.textContent = passed ? '✓' : '○';
+    };
+    setRule('pw-rule-len', (password || '').length >= 8);
+    setRule('pw-rule-lower', /[a-z]/.test(password || ''));
+    setRule('pw-rule-special', /[^A-Za-z0-9\s]/.test(password || ''));
 }
 
 // Handle Registration Form Submit
@@ -84,8 +116,9 @@ async function handleRegister(event) {
     const role = document.getElementById('reg-role').value;
     const submitBtn = event.target.querySelector('button[type="submit"]');
 
-    if (password.length < 6) {
-        showToast('Password must be at least 6 characters long.', true);
+    const pwErrors = validateStrongPassword(password);
+    if (pwErrors.length > 0) {
+        showAuthFeedback('Password must include ' + pwErrors.join(', ') + '.', true);
         return;
     }
 
@@ -98,7 +131,7 @@ async function handleRegister(event) {
             body: JSON.stringify({ username, email, password, role })
         });
 
-        showToast('Registration successful! Redirecting…', false);
+        showAuthFeedback('Registration successful! Redirecting…', false);
 
         // Auto-login: server has already set the session, redirect directly
         setTimeout(() => {
@@ -106,7 +139,7 @@ async function handleRegister(event) {
         }, 1200);
 
     } catch (error) {
-        showToast(error.message || 'Registration failed. Try again.', true);
+        showAuthFeedback(error.message || 'Registration failed. Try again.', true);
     } finally {
         submitBtn.disabled = false;
         submitBtn.classList.remove('loading');

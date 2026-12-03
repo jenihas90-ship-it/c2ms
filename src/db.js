@@ -775,7 +775,7 @@ async function _readComplaintsBlob() {
       const batch = itemsToFetch.slice(i, i + maxConcurrency);
       const batchResults = await Promise.all(batch.map(async item => {
         try {
-          return await readBlobJson(item.pathname || item.url);
+          return await readBlobJson(item.url || item.pathname);
         } catch (e) {
           // Non-fatal: a single blob failing should not wipe out the entire list.
           console.error('[Blob] Non-fatal: Failed to read individual complaint blob:', item.pathname, e.message);
@@ -1111,6 +1111,18 @@ async function getTelegramChatIdByPhone(rawPhone) {
 //  shared JSON Blob so ALL Vercel workers see the same data.
 //  Falls back to in-memory SQLite for local dev (no blob token).
 // ─────────────────────────────────────────────────────────
+function _parseUtcTimestampMs(val) {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  const s = String(val).trim();
+  // SQLite CURRENT_TIMESTAMP produces "YYYY-MM-DD HH:MM:SS" in UTC without 'T' or 'Z'
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s)
+    ? s.replace(' ', 'T') + 'Z'
+    : s;
+  const ms = new Date(normalized).getTime();
+  return isNaN(ms) ? 0 : ms;
+}
+
 function _applyComplaintListFilters(complaints, filters, resolveUsername = () => 'Anonymous') {
   let result = complaints
     .filter(c => c && c.status !== 'Deleted')
@@ -1139,8 +1151,8 @@ function _applyComplaintListFilters(complaints, filters, resolveUsername = () =>
   }
 
   result.sort((a, b) => {
-    const timeA = new Date(a.created_at || a.createdAt || 0).getTime();
-    const timeB = new Date(b.created_at || b.createdAt || 0).getTime();
+    const timeA = _parseUtcTimestampMs(a.created_at || a.createdAt);
+    const timeB = _parseUtcTimestampMs(b.created_at || b.createdAt);
     if (timeB !== timeA) return timeB - timeA;
     return Number(b.id || 0) - Number(a.id || 0);
   });
@@ -1177,13 +1189,19 @@ async function getAllComplaintsFromBlob(filters = {}) {
   // on any worker is visible immediately even if blob sync is still in-flight.
   if (process.env.BLOB_READ_WRITE_TOKEN) {
     try {
-      // Read blob — non-fatal if empty or missing
+      // Read blob with retry — non-fatal if empty or missing
       let blobComplaints = [];
-      try {
-        const raw = await _readComplaintsBlob();
-        if (Array.isArray(raw)) blobComplaints = raw;
-      } catch (blobErr) {
-        console.warn('[getAllComplaintsFromBlob] Blob read failed (non-fatal):', blobErr.message);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const raw = await _readComplaintsBlob();
+          if (Array.isArray(raw)) {
+            blobComplaints = raw;
+            break;
+          }
+        } catch (blobErr) {
+          console.warn(`[getAllComplaintsFromBlob] Blob read attempt ${attempt + 1} failed:`, blobErr.message);
+          if (attempt === 0) await new Promise(r => setTimeout(r, 400));
+        }
       }
 
       // Resolve username from in-memory SQLite (best-effort)
@@ -1225,8 +1243,8 @@ async function getAllComplaintsFromBlob(filters = {}) {
           }
         }
         result.sort((a, b) => {
-          const timeA = new Date(a.created_at || a.createdAt || 0).getTime();
-          const timeB = new Date(b.created_at || b.createdAt || 0).getTime();
+          const timeA = _parseUtcTimestampMs(a.created_at || a.createdAt);
+          const timeB = _parseUtcTimestampMs(b.created_at || b.createdAt);
           if (timeB !== timeA) return timeB - timeA;
           return Number(b.id || 0) - Number(a.id || 0);
         });

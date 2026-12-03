@@ -11,6 +11,18 @@ router.post('/register', async (req, res) => {
         return res.status(400).json({ error: 'Username, email, and password are required.' });
     }
 
+    // Enforce strong password policy: >= 8 chars, >= 1 lowercase letter, >= 1 special character
+    if (
+        typeof password !== 'string' ||
+        password.length < 8 ||
+        !/[a-z]/.test(password) ||
+        !/[^A-Za-z0-9\s]/.test(password)
+    ) {
+        return res.status(400).json({
+            error: 'Password must be at least 8 characters long and include at least 1 lowercase letter and 1 special character.'
+        });
+    }
+
     const cleanUsername = String(username).trim();
     const cleanEmail = String(email).trim().toLowerCase();
 

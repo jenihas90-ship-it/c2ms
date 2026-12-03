@@ -13,7 +13,7 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap"
         rel="stylesheet">
     <!-- Stylesheets -->
-    <link rel="stylesheet" href="/css/styles.css?v=pure-white-v3">
+    <link rel="stylesheet" href="/css/styles.css?v=pure-white-v4">
     <script src="https://meet.jit.si/external_api.js"></script>
 </head>
 
@@ -94,7 +94,7 @@
 
                         <!-- Dropdown -->
                         <div id="notif-dropdown"
-                            style="display:none; position:absolute; right:-10px; top:35px; background:var(--sidebar-bg, #1e1e2e); border:1px solid var(--border, #3a3a4a); border-radius:8px; width:320px; max-height:400px; overflow-y:auto; z-index:100; box-shadow:0 10px 25px rgba(0,0,0,0.5);">
+                            style="display:none; position:absolute; right:-10px; top:35px; background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; width:320px; max-height:400px; overflow-y:auto; z-index:100; box-shadow:0 10px 25px rgba(0,0,0,0.12);">
                             <div
                                 style="padding:10px; border-bottom:1px solid var(--border); font-weight:bold; font-size:0.9rem; color:var(--text-main);">
                                 Notifications</div>
@@ -242,7 +242,7 @@
                             <span id="prog-6" style="color:var(--text-muted); white-space:nowrap;" data-i18n="wizard_step_6_name">6. Payment</span>
                         </div>
 
-                        <form id="complaint-form" class="file-ticket-form" onsubmit="handleFileComplaint(event)">
+                        <form id="complaint-form" class="file-ticket-form" onsubmit="handleFileComplaint(event)" novalidate>
 
                             <!-- STEP 1: Language Selection (ABSOLUTE FIRST STEP OF THE WIZARD) -->
                             <div id="wizard-step-1" class="wizard-step">
@@ -331,7 +331,7 @@
                                 <div class="inspector-row-grid">
                                     <div class="form-group">
                                         <label for="comp-case-number" data-i18n="wz_label_case_num">Case Number (if known)</label>
-                                        <input type="text" id="comp-case-number" data-i18n-placeholder="wz_ph_case_num" placeholder="e.g. CV-2026-00123">
+                                        <input type="text" id="comp-case-number" data-lang-ignore="true" data-i18n-placeholder="wz_ph_case_num" placeholder="e.g. CV-2026-00123">
                                     </div>
                                     <div class="form-group">
                                         <label for="comp-hearing-date" data-i18n="wz_label_hearing_date">Hearing Date (if scheduled)</label>
@@ -382,7 +382,7 @@
                                         </select>
                                         <input type="text" id="comp-complainant-woreda" data-i18n-placeholder="wz_ph_woreda"
                                             placeholder="Woreda" required data-lang-validate="true" style="margin-top:0.4rem;">
-                                        <input type="text" id="comp-complainant-kebele" data-i18n-placeholder="wz_ph_kebele"
+                                        <input type="text" id="comp-complainant-kebele" data-lang-ignore="true" data-i18n-placeholder="wz_ph_kebele"
                                             placeholder="Kebele" style="margin-top:0.4rem;">
                                         <select id="comp-complainant-language" style="margin-top:0.4rem;">
                                             <option value="" disabled selected data-i18n="wz_label_pref_lang">Preferred Language</option>
@@ -423,7 +423,7 @@
                                         </select>
                                         <input type="text" id="comp-respondent-woreda" data-i18n-placeholder="wz_ph_woreda"
                                             placeholder="Woreda" required data-lang-validate="true" style="margin-top:0.4rem;">
-                                        <input type="text" id="comp-respondent-kebele" data-i18n-placeholder="wz_ph_kebele"
+                                        <input type="text" id="comp-respondent-kebele" data-lang-ignore="true" data-i18n-placeholder="wz_ph_kebele"
                                             placeholder="Kebele" style="margin-top:0.4rem;">
                                         <select id="comp-respondent-language" style="margin-top:0.4rem;">
                                             <option value="" disabled selected data-i18n="wz_label_pref_lang">Preferred Language</option>
@@ -486,7 +486,7 @@
                                 <div class="form-group" style="margin-bottom:1rem;">
                                     <label data-i18n="wz_label_nid">National ID Attachment (Required)</label>
                                     <div class="file-upload-wrapper">
-                                        <input type="file" id="comp-national-id" accept=".pdf,.jpeg,.jpg,.png" required
+                                        <input type="file" id="comp-national-id" accept=".pdf,.jpeg,.jpg,.png,.webp,.heic,.jfif" required
                                             onchange="fileSelectedNotify(this, 'nid-file-name-info', 'nid-upload-instruction')">
                                         <div class="file-upload-text">
                                             <span class="file-upload-icon">🪪</span>
@@ -499,13 +499,12 @@
                                 <div class="form-group">
                                     <label data-i18n="wz_label_evidence">Add Evidence (Optional)</label>
                                     <div class="file-upload-wrapper">
-                                        <input type="file" id="comp-attachment" multiple
+                                        <input type="file" id="comp-attachment" accept=".pdf,.jpeg,.jpg,.png,.gif,.webp,.doc,.docx,.txt"
                                             onchange="fileSelectedNotify(this)">
                                         <div class="file-upload-text">
                                             <span class="file-upload-icon">📁</span>
-                                            <span id="upload-instruction" data-i18n="wz_evidence_drop">Drop files here (PDF, Images, Videos
-                                                allowed)</span>
-                                            <span style="font-size: 11px; opacity:0.7;">Max 10MB per file</span>
+                                            <span id="upload-instruction" data-i18n="wz_evidence_drop">Drop file here (PDF, Images, DOCX, TXT)</span>
+                                            <span style="font-size: 11px; opacity:0.7;">Max 4MB total (images auto-compressed)</span>
                                         </div>
                                     </div>
                                     <div id="file-name-info" class="file-name-chosen hidden"></div>
@@ -616,7 +615,7 @@
                                             style="font-size:0.85rem; display:block; margin-bottom:0.4rem; font-weight:600;"
                                             id="citizen-fee-upload-label" data-i18n="wz_upload_receipt_req">Upload Payment Receipt (Required)</label>
                                         <input type="file" id="comp-fee-receipt" name="court_fee_receipt"
-                                            accept=".pdf,.jpeg,.jpg,.png"
+                                            accept=".pdf,.jpeg,.jpg,.png,.webp,.heic,.jfif"
                                             style="width:100%; padding:0.45rem; background:var(--surface2); border:1px solid var(--border); border-radius:6px; font-size:0.83rem;">
                                     </div>
                                     <div style="margin-top:0.75rem;">
@@ -624,7 +623,7 @@
                                             style="font-size:0.85rem; display:block; margin-bottom:0.4rem; font-weight:600;" data-i18n="wz_upload_cert_opt">Low-Income
                                             Certificate (Optional)</label>
                                         <input type="file" id="comp-low-income-cert" name="low_income_cert"
-                                            accept=".pdf,.jpeg,.jpg,.png"
+                                            accept=".pdf,.jpeg,.jpg,.png,.webp,.heic,.jfif"
                                             style="width:100%; padding:0.45rem; background:var(--surface2); border:1px solid var(--border); border-radius:6px; font-size:0.83rem;">
                                     </div>
                                 </div>
@@ -773,14 +772,14 @@
                     <div style="font-weight:700; color:#d32f2f; margin-bottom:0.75rem; font-size:1.05rem;">⚖️
                         Respondent's Formal Response</div>
                     <div id="inspect-formal-response-text"
-                        style="font-size:0.95rem; font-weight: 500; color:#f0f0f0; white-space:pre-wrap; background: rgba(0,0,0,0.2); padding: 0.8rem; border-radius: 6px;">
+                        style="font-size:0.95rem; font-weight: 500; color:#1e293b; white-space:pre-wrap; background: #ffffff; border: 1px solid #fecaca; padding: 0.8rem; border-radius: 6px;">
                         <!-- JS injected -->
                     </div>
                 </section>
 
                 <!-- ===== ORDERS & JUDGMENTS ===== -->
                 <section id="inspector-orders-section"
-                    style="margin-top: 1rem; border: 1px solid var(--border); border-radius: 10px; background: var(--surface2, #22263a); padding: 1rem;">
+                    style="margin-top: 1rem; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; padding: 1rem;">
                     <div style="font-weight:700; color:var(--text-main); margin-bottom:0.75rem; font-size:1.05rem;">⚖️
                         Orders & Judgments</div>
                     <div id="inspect-orders" style="display:flex; flex-direction:column; gap:0.5rem;">
@@ -911,6 +910,25 @@
                 </section>
             </div>
         </div>
+        <!-- Mobile Bottom Nav (shown on <=900px where sidebar is hidden) -->
+        <nav class="mobile-bottom-nav" aria-label="Mobile Navigation">
+            <button id="mob-nav-dashboard" class="mob-nav-btn active" onclick="switchNav('dashboard'); setMobNavActive('mob-nav-dashboard')">
+                <span class="mob-nav-icon">📊</span>
+                <span class="mob-nav-label">Overview</span>
+            </button>
+            <button id="mob-nav-complaints" class="mob-nav-btn" onclick="switchNav('complaints'); setMobNavActive('mob-nav-complaints')">
+                <span class="mob-nav-icon">📁</span>
+                <span class="mob-nav-label">Cases</span>
+            </button>
+            <button id="mob-nav-new" class="mob-nav-btn role-citizen hidden" onclick="switchNav('new'); setMobNavActive('mob-nav-new')">
+                <span class="mob-nav-icon">➕</span>
+                <span class="mob-nav-label">File Case</span>
+            </button>
+            <button id="mob-nav-chat" class="mob-nav-btn role-citizen hidden" onclick="window.location.href='/chat.html'">
+                <span class="mob-nav-icon">💬</span>
+                <span class="mob-nav-label">Chat</span>
+            </button>
+        </nav>
     </div>
 
     <!-- ===== AI SMS PREVIEW MODAL ===== -->
@@ -923,22 +941,22 @@
         justify-content: center;
     ">
         <div style="
-            background: var(--sidebar-bg, #1e1e2e);
-            border: 1px solid var(--border, #3a3a4a);
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
             border-radius: 16px;
             padding: 2rem;
             width: 90%;
             max-width: 540px;
-            box-shadow: 0 24px 64px rgba(0,0,0,0.5);
+            box-shadow: 0 24px 64px rgba(0,0,0,0.2);
             animation: slideUp 0.25s ease;
         ">
             <!-- Header -->
             <div style="display:flex; align-items:center; gap:0.75rem; margin-bottom:1.5rem;">
                 <span style="font-size:1.8rem;">📱</span>
                 <div>
-                    <h3 style="margin:0; font-size:1.1rem; color:var(--text-main, #f0f0f0);">AI-Generated SMS Preview
+                    <h3 style="margin:0; font-size:1.1rem; color:#0f172a;">AI-Generated SMS Preview
                     </h3>
-                    <p style="margin:0; font-size:0.8rem; color:var(--text-muted, #888);">Review the notification before
+                    <p style="margin:0; font-size:0.8rem; color:#64748b;">Review the notification before
                         it is sent to the respondent</p>
                 </div>
                 <span id="ai-sms-ai-badge" style="
@@ -955,28 +973,28 @@
 
             <!-- Recipient -->
             <div
-                style="margin-bottom:1rem; padding:0.6rem 1rem; background:rgba(255,255,255,0.05); border-radius:8px; font-size:0.88rem;">
-                <span style="color:var(--text-muted,#888);">To: </span>
-                <span id="ai-sms-phone" style="font-weight:600; color:var(--text-main,#f0f0f0);"></span>
+                style="margin-bottom:1rem; padding:0.6rem 1rem; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; font-size:0.88rem;">
+                <span style="color:#64748b;">To: </span>
+                <span id="ai-sms-phone" style="font-weight:600; color:#0f172a;"></span>
                 &nbsp;·&nbsp;
-                <span id="ai-sms-recipient-name" style="color:var(--text-muted,#888);"></span>
+                <span id="ai-sms-recipient-name" style="color:#64748b;"></span>
             </div>
 
             <!-- Message (editable) -->
             <div style="margin-bottom:1.25rem;">
                 <label
-                    style="font-size:0.82rem; color:var(--text-muted,#888); margin-bottom:0.4rem; display:block;">Message
-                    <span style="opacity:0.6;">(you may edit before sending)</span></label>
+                    style="font-size:0.82rem; color:#64748b; margin-bottom:0.4rem; display:block;">Message
+                    <span style="opacity:0.75;">(you may edit before sending)</span></label>
                 <textarea id="ai-sms-text" rows="5" style="
                     width:100%; box-sizing:border-box;
                     padding:0.75rem; border-radius:8px;
-                    border:1px solid var(--border,#3a3a4a);
-                    background:rgba(255,255,255,0.04);
-                    color:var(--text-main,#f0f0f0);
+                    border:1px solid #cbd5e1;
+                    background:#f8fafc;
+                    color:#0f172a;
                     font-size:0.9rem; line-height:1.5;
                     resize:vertical;
                 "></textarea>
-                <div style="text-align:right; font-size:0.75rem; color:var(--text-muted,#888); margin-top:0.25rem;">
+                <div style="text-align:right; font-size:0.75rem; color:#64748b; margin-top:0.25rem;">
                     <span id="ai-sms-char-count">0</span> chars
                 </div>
             </div>
@@ -989,7 +1007,7 @@
                 border-radius:8px;
                 padding:0.75rem 1rem;
                 font-size:0.85rem;
-                color:#f5a623;
+                color:#b45309;
                 margin-bottom:1rem;
             ">⚠️ No respondent phone number is on file. The judgment will be saved but no SMS will be sent.</div>
 
@@ -997,10 +1015,10 @@
             <div style="display:flex; gap:0.75rem; justify-content:flex-end;">
                 <button onclick="cancelAiSmsModal()" style="
                     padding:0.55rem 1.4rem;
-                    border:1px solid var(--border,#3a3a4a);
+                    border:1px solid #cbd5e1;
                     border-radius:8px;
-                    background:transparent;
-                    color:var(--text-main,#f0f0f0);
+                    background:#ffffff;
+                    color:#334155;
                     cursor:pointer;
                     font-size:0.9rem;
                 ">Cancel</button>
@@ -1023,9 +1041,9 @@
     <div id="jitsi-overlay" class="hidden" style="position:fixed; inset:0; z-index:99998; background:rgba(0,0,0,0.8);"
         onclick="closeJitsiModal()"></div>
     <div id="jitsi-panel" class="hidden"
-        style="position:fixed; z-index:99999; top:5%; left:10%; right:10%; bottom:5%; background:var(--bg-main, #151821); border:1px solid #333; border-radius:12px; flex-direction:column;">
+        style="position:fixed; z-index:99999; top:5%; left:10%; right:10%; bottom:5%; background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; flex-direction:column; box-shadow:0 24px 64px rgba(0,0,0,0.25);">
         <div
-            style="padding:1rem; border-bottom:1px solid #333; display:flex; justify-content:space-between; align-items:center; background:var(--sidebar-bg, #1e1e2e); border-radius:12px 12px 0 0;">
+            style="padding:1rem; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center; background:#ffffff; border-radius:12px 12px 0 0;">
             <h3 style="margin:0; font-size:1.1rem; color:var(--text-main);">🎥 Virtual Hearing Room</h3>
             <button onclick="closeJitsiModal()"
                 style="background:transparent; border:none; color:var(--text-muted); font-size:1.5rem; cursor:pointer;">&times;</button>
@@ -1037,8 +1055,8 @@
     <!-- JavaScript Scripts -->
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script src="/js/i18n.js?v=multi-v1"></script>
-    <script src="/js/utils.js?v=3"></script>
-    <script src="/js/dashboard.js?v=3"></script>
+    <script src="/js/utils.js?v=4"></script>
+    <script src="/js/dashboard.js?v=4"></script>
 </body>
 
 </html>

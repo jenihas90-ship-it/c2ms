@@ -47,7 +47,10 @@ function getTransporter() {
       host,
       port,
       secure: port === 465,
-      auth: { user, pass }
+      auth: { user, pass },
+      connectionTimeout: 4000,
+      greetingTimeout: 4000,
+      socketTimeout: 5000
     });
     console.log(`[Email] Gmail transporter initialized for ${user}`);
   }
@@ -104,7 +107,7 @@ async function notifyNewComplaint(complaintId) {
     if (!c) return;
 
     // Notify admins (all admin users)
-    const admins = await db.all("SELECT email, username FROM users WHERE role = 'admin'");
+    const admins = await db.all("SELECT email, username FROM users WHERE LOWER(role) = 'admin'");
     const subject = `New Complaint Filed: #${c.id} - ${c.title}`;
     const text = `A new complaint was filed by ${c.username} (${c.email}).\n\nTitle: ${c.title}\nCategory: ${c.category}\nPriority: ${c.priority}\n\nView in dashboard: ${BASE_URL}/dashboard.html`;
 
@@ -164,7 +167,7 @@ async function notifyStatusChange(complaintId, newStatus) {
 
     // Notify admins for critical changes (e.g., Rejected or Resolved)
     if (newStatus === 'Resolved' || newStatus === 'Rejected') {
-      const admins = await db.all("SELECT email FROM users WHERE role = 'admin'");
+      const admins = await db.all("SELECT email FROM users WHERE LOWER(role) = 'admin'");
       for (const a of admins) {
         await sendMail({ to: a.email, subject: `Complaint #${c.id} is now ${newStatus}`, text: `Complaint '${c.title}' changed to ${newStatus}.` });
       }

@@ -10,6 +10,13 @@
   /* HSL Color Palette */
   --bg-space-dark: #ffffff;
   --bg-space-light: #ffffff;
+  --bg-main: #ffffff;
+  --sidebar-bg: #ffffff;
+  --surface2: #f8fafc;
+  --border: #e2e8f0;
+  --input-bg: #ffffff;
+  --accent: #6366f1;
+  --primary: #6366f1;
   --card-bg: #ffffff;
   --card-border: rgba(0, 0, 0, 0.08);
   --card-border-glow: rgba(0, 245, 212, 0.15);
@@ -1546,7 +1553,7 @@ select:focus {
   padding: 0.6rem 1rem;
   border-radius: 999px;
   background: rgba(56, 189, 248, 0.12);
-  color: #cffafe;
+  color: #0369a1;
   font-size: 0.85rem;
   font-weight: 700;
   text-transform: uppercase;
@@ -1557,11 +1564,12 @@ select:focus {
   font-size: clamp(2rem, 2.4vw, 3rem);
   margin: 1rem 0 1rem;
   line-height: 1.05;
+  color: #0f172a;
 }
 
 .chat-hero p {
   max-width: 54rem;
-  color: rgba(255, 255, 255, 0.78);
+  color: #475569;
   font-size: 1rem;
   line-height: 1.8;
 }
@@ -1572,9 +1580,9 @@ select:focus {
 }
 
 .chat-hero .hero-btn {
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(56, 189, 248, 0.18);
-  color: #e0f7ff;
+  border: 1px solid rgba(2, 132, 199, 0.25);
+  background: rgba(56, 189, 248, 0.14);
+  color: #0369a1;
   padding: 0.95rem 1.6rem;
   border-radius: 999px;
   font-weight: 700;
@@ -1585,7 +1593,7 @@ select:focus {
 .chat-hero .hero-btn:hover {
   transform: translateY(-2px);
   box-shadow: 0 18px 46px rgba(56, 189, 248, 0.18);
-  background: rgba(56, 189, 248, 0.26);
+  background: rgba(56, 189, 248, 0.24);
 }
 
 .chat-page-layout .chat-container {
@@ -1611,7 +1619,7 @@ select:focus {
 }
 
 .chat-subtitle {
-  color: rgba(255, 255, 255, 0.65);
+  color: #64748b;
   font-size: 0.92rem;
   line-height: 1.6;
 }
@@ -1736,12 +1744,12 @@ select:focus {
 
 .chat-input-form textarea {
   min-height: 100px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
   border-radius: 22px;
   color: var(--text-main);
   padding: 1rem 1.1rem;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.02);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.02);
 }
 
 .chat-input-form textarea:focus {
@@ -1756,7 +1764,7 @@ select:focus {
 }
 
 .empty-list-msg {
-  color: rgba(255, 255, 255, 0.65);
+  color: #64748b;
   font-size: 0.95rem;
   padding: 1.1rem;
   text-align: center;

@@ -83,6 +83,14 @@ app.get('*', (req, res) => {
     res.sendFile(path.resolve(__dirname, '../public/index.html'));
 });
 
+// Global JSON error handler so API/Multer errors never return raw HTML (<!DOCTYPE html>)
+app.use((err, req, res, next) => {
+    console.error('[API Error Handler]', err);
+    if (res.headersSent) return next(err);
+    const status = err.status || err.statusCode || (err.code === 'LIMIT_FILE_SIZE' ? 413 : 400);
+    res.status(status).json({ error: err.message || 'Internal Server Error' });
+});
+
 // Initialize database then start server
 db.initDatabase()
     .then(() => {
