@@ -114,12 +114,66 @@ router.post('/webhook', async (req, res) => {
 router.get('/test-blob', async (req, res) => {
     try {
         const db = require('../db');
-        const data = await db.readBlobJson('cms_telegram_links.json');
-        res.json({
-            ok: true,
-            message: 'Blob read successful',
-            data
-        });
+        const { list, put, head, get: blobGet } = require('@vercel/blob');
+        const out = {
+            hasBlobToken: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
+            listAll: null,
+            putProbe: null,
+            getPrivateProbe: null,
+            getPublicProbe: null,
+            headProbe: null,
+            sqliteCounts: null
+        };
+
+        try {
+            const { blobs } = await list({ limit: 100 });
+            out.listAll = {
+                count: blobs.length,
+                items: blobs.map(b => ({ pathname: b.pathname, size: b.size, uploadedAt: b.uploadedAt }))
+            };
+        } catch (e) {
+            out.listAll = { error: e.message };
+        }
+
+        try {
+            const pr = await put('cms_diag_probe.json', JSON.stringify({ ok: true, ts: Date.now() }), {
+                access: 'private',
+                addRandomSuffix: false,
+                allowOverwrite: true,
+                contentType: 'application/json'
+            });
+            out.putProbe = { ok: true, pathname: pr.pathname, urlPrefix: (pr.url || '').slice(0, 45) };
+        } catch (e) {
+            out.putProbe = { error: e.message };
+        }
+
+        for (const access of ['private', 'public']) {
+            try {
+                const g = await blobGet('cms_diag_probe.json', { access });
+                out[access === 'private' ? 'getPrivateProbe' : 'getPublicProbe'] = g
+                    ? { statusCode: g.statusCode, text: await new Response(g.stream).text() }
+                    : { returnedNull: true };
+            } catch (e) {
+                out[access === 'private' ? 'getPrivateProbe' : 'getPublicProbe'] = { error: e.message };
+            }
+        }
+
+        try {
+            const h = await head('cms_diag_probe.json');
+            out.headProbe = h ? { pathname: h.pathname, size: h.size } : null;
+        } catch (e) {
+            out.headProbe = { error: e.message };
+        }
+
+        try {
+            const uRow = await db.get('SELECT COUNT(*) as c FROM users');
+            const cRow = await db.get("SELECT COUNT(*) as c FROM complaints WHERE status != 'Deleted'");
+            out.sqliteCounts = { users: uRow?.c ?? 0, complaints: cRow?.c ?? 0 };
+        } catch (e) {
+            out.sqliteCounts = { error: e.message };
+        }
+
+        res.json(out);
     } catch (err) {
         res.status(500).json({ error: err.message, stack: err.stack });
     }
