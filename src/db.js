@@ -977,7 +977,12 @@ async function _readComplaintsBlob() {
       // ignore legacy fetch failure
     }
 
-    complaintsBlobCache = { data: results, expiresAt: Date.now() + 15000 };
+    if (results.length === 0 && itemsToFetch.length > 0 && blobSuspensionError) {
+      throw new Error(blobSuspensionError);
+    }
+    if (!blobSuspensionError) {
+      complaintsBlobCache = { data: results, expiresAt: Date.now() + 15000 };
+    }
     return results;
   } catch (e) {
     // Return whatever partial results were collected thus far rather than throwing.
