@@ -66,6 +66,9 @@ router.get('/stats', requireRole(['ADMIN', 'CLERK', 'JUDGE']), async (req, res) 
             recentComplaints
         });
     } catch (err) {
+        if (err.code === 'BLOB_STORE_SUSPENDED') {
+            return res.status(503).json({ error: err.message, code: 'BLOB_STORE_SUSPENDED' });
+        }
         console.error('Fetch admin stats error:', err);
         res.status(500).json({ error: 'Internal Server Error while aggregating system metrics.' });
     }

@@ -157,7 +157,8 @@ async function calculateComplainantMetrics() {
         console.error('Failed to calculate citizen metrics:', error);
         // Fallback: try from the complaints list directly
         try {
-            const list = await apiRequest('/api/complaints');
+            const raw = await apiRequest('/api/complaints');
+            const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.complaints) ? raw.complaints : []);
             document.getElementById('metric-total-val').textContent = list.length;
             document.getElementById('metric-pending-val').textContent = list.filter(c => c.status === 'Pending' || c.status === 'Filed').length;
             document.getElementById('metric-progress-val').textContent = list.filter(c => c.status === 'In Progress' || c.status === 'Under Review').length;
@@ -256,13 +257,22 @@ function renderPriorityAnalytics(breakdown) {
 
 // (duplicate calculateComplainantMetrics removed — using correct version above)
 
+function normalizeDropdownFilter(val, wildcardLabel) {
+    if (!val) return '';
+    const trimmed = String(val).trim();
+    if (!trimmed || trimmed.toLowerCase() === 'all' || (wildcardLabel && trimmed.toLowerCase() === wildcardLabel.toLowerCase())) {
+        return '';
+    }
+    return trimmed;
+}
+
 // Fetch lists of complaints matching filter requirements
 async function loadComplaintsList(silent = false) {
     const container = document.getElementById('complaints-list');
-    const searchVal = document.getElementById('search-input').value;
-    const categoryVal = document.getElementById('filter-category').value;
-    const statusVal = document.getElementById('filter-status').value;
-    const regionVal = document.getElementById('filter-region') ? document.getElementById('filter-region').value : '';
+    const searchVal = (document.getElementById('search-input')?.value || '').trim();
+    const categoryVal = normalizeDropdownFilter(document.getElementById('filter-category')?.value, 'All Categories');
+    const statusVal = normalizeDropdownFilter(document.getElementById('filter-status')?.value, 'All Statuses');
+    const regionVal = normalizeDropdownFilter(document.getElementById('filter-region')?.value, 'All Regions');
 
     if (!silent) {
         container.innerHTML = '<div class="no-complaints">Loading complaints...</div>';
@@ -276,7 +286,10 @@ async function loadComplaintsList(silent = false) {
         if (statusVal) params.append('status', statusVal);
         if (regionVal) params.append('region', regionVal);
 
-        const data = await apiRequest(`/api/complaints?${params.toString()}`);
+        const rawData = await apiRequest(`/api/complaints?${params.toString()}`);
+        const data = Array.isArray(rawData)
+            ? rawData
+            : (Array.isArray(rawData?.complaints) ? rawData.complaints : []);
 
         container.innerHTML = '';
         if (data.length === 0) {
@@ -344,7 +357,8 @@ async function loadComplaintsList(silent = false) {
         });
     } catch (error) {
         if (!silent) {
-            container.innerHTML = `<div class="no-complaints error">Failed to synchronize logs from system API: ${error.message}</div>`;
+            container.innerHTML = `<div class="no-complaints error" style="color:#dc2626; font-weight:600;">${escapeHTML(error.message || 'Failed to load complaints from API.')}</div>`;
+            showToast(error.message || 'Failed to load complaints', true);
         }
     }
 }

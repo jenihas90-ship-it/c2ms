@@ -141,6 +141,7 @@ router.post('/register', async (req, res) => {
         // Auto-login: create session immediately after registration
         req.session.userId = result.id;
         req.session.username = cleanUsername;
+        req.session.email = cleanEmail;
         req.session.role = userRole;
 
         const redirectUrl = userRole === 'RESPONDENT' ? '/respondent.html' : '/dashboard.html';
@@ -233,6 +234,7 @@ router.post('/login', async (req, res) => {
         // Save session details
         req.session.userId = user.id;
         req.session.username = user.username;
+        req.session.email = user.email;
         req.session.role = user.role;
 
         // Role-based redirect destination

@@ -202,29 +202,49 @@ router.post('/', requireLogin, uploadFieldsMiddleware, async (req, res) => {
 });
 
 // Get permanent filed count + live status counts (accessible to ALL logged-in roles including Citizens)
+async function _resolveSessionEmail(req) {
+    if (req.session && req.session.email) return req.session.email;
+    if (!req.session || !req.session.userId) return '';
+    try {
+        const u = await db.get('SELECT email FROM users WHERE id = ?', [req.session.userId]);
+        if (u && u.email) {
+            req.session.email = u.email;
+            return u.email;
+        }
+    } catch (_) { }
+    return '';
+}
+
 router.get('/stats', requireLogin, async (req, res) => {
     try {
         const userId = req.session.userId;
         const role = req.session.role;
+        const userEmail = await _resolveSessionEmail(req);
+        const isStaff = ['ADMIN', 'CLERK', 'JUDGE'].includes((role || '').toUpperCase());
 
-        // Permanent count from blob ledger — survives worker rotation and admin deletions
-        const totalFiled = await db.getFiledCount().catch(() => 0);
-
-        // Live status counts from the complaint list (blob + SQLite union)
-        const list = await db.getAllComplaintsFromBlob({ userId, role }).catch(() => []);
+        const totalFiled = isStaff ? await db.getFiledCount().catch(() => 0) : 0;
+        const list = await db.getAllComplaintsFromBlob({
+            userId,
+            userEmail,
+            username: req.session.username,
+            role
+        });
         const pending = list.filter(c => c.status === 'Pending' || c.status === 'Filed').length;
         const inProgress = list.filter(c => ['In Progress', 'Under Review', 'Scheduled'].includes(c.status)).length;
         const resolved = list.filter(c => c.status === 'Resolved').length;
         const total = list.length;
 
         res.json({
-            totalFiled: totalFiled > 0 ? totalFiled : total,
+            totalFiled: isStaff ? (totalFiled > 0 ? totalFiled : total) : total,
             total,
             pending,
             inProgress,
             resolved
         });
     } catch (err) {
+        if (err.code === 'BLOB_STORE_SUSPENDED') {
+            return res.status(503).json({ error: err.message, code: 'BLOB_STORE_SUSPENDED' });
+        }
         console.error('Fetch complaint stats error:', err);
         res.status(500).json({ error: 'Internal Server Error while fetching stats.' });
     }
@@ -234,33 +254,29 @@ router.get('/stats', requireLogin, async (req, res) => {
 router.get('/', requireLogin, async (req, res) => {
     const userId = req.session.userId;
     const role = req.session.role;
-    const { status, category, search } = req.query;
+    const { status, category, search, assignedToMe } = req.query;
     const region = req.query.region || '';
 
     try {
+        const userEmail = await _resolveSessionEmail(req);
         const list = await db.getAllComplaintsFromBlob({
             userId,
+            userEmail,
+            username: req.session.username,
             role,
             status,
             category,
             region,
-            search
+            search,
+            assignedToMe
         });
         res.json(list);
     } catch (err) {
-        console.error('Fetch complaints error (blob path):', err.message || err);
-        // Emergency fallback: retry the blob read directly (avoids sql.js / OOM path entirely).
-        // Do NOT call db.all() here — it calls getDb() which can also Aborted(OOM) the worker.
-        try {
-            const fallbackList = await db.getAllComplaintsFromBlob({ userId, role, status, category, region, search });
-            console.log(`[Complaints] Served ${(fallbackList || []).length} complaints via blob fallback retry.`);
-            res.json(fallbackList || []);
-        } catch (fallbackErr) {
-            // Both paths failed — return an empty list so the UI doesn't crash with a 500.
-            // The user sees "no complaints" instead of an error — far better than a red page.
-            console.error('[Complaints] All fallback paths failed. Returning empty list.', fallbackErr.message || fallbackErr);
-            res.json([]);
+        if (err.code === 'BLOB_STORE_SUSPENDED') {
+            return res.status(503).json({ error: err.message, code: 'BLOB_STORE_SUSPENDED' });
         }
+        console.error('Fetch complaints error:', err.message || err);
+        res.status(500).json({ error: 'Unable to load complaints right now: ' + (err.message || 'Server error') });
     }
 });
 

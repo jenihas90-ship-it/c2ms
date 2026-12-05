@@ -10,6 +10,28 @@ let DB_FILE = null;
 let schemaInitialized = false;
 let pauseBackup = false; // Guards against blob uploads during DB initialisation
 let detectedBlobAccess = 'private'; // Live store is confirmed private; auto-adapts if public
+let blobSuspensionError = null;
+let complaintsBlobCache = { data: null, expiresAt: 0 };
+let usersBlobCache = { data: null, expiresAt: 0 };
+
+function getBlobStatus() {
+  return { suspended: Boolean(blobSuspensionError), message: blobSuspensionError };
+}
+
+function _markBlobFailure(err) {
+  const msg = (err && err.message) ? String(err.message) : String(err || '');
+  if (/suspended|403 Forbidden/i.test(msg)) {
+    blobSuspensionError = msg;
+  }
+}
+
+function _clearBlobFailure() {
+  blobSuspensionError = null;
+}
+
+function _invalidateComplaintsCache() {
+  complaintsBlobCache = { data: null, expiresAt: 0 };
+}
 
 function isSqlOomError(err) {
   const msg = (err && err.message) ? String(err.message) : String(err || '');
@@ -93,8 +115,13 @@ async function readBlobJson(urlOrPathname) {
       // When token is omitted, @vercel/blob handles authentication via its native mechanism.
       // Passing token explicitly triggers a 400 Bad Request on private store endpoints.
       const res = await blobGet(target, { access });
+      if (res === null || (res && res.statusCode === 404)) {
+        _clearBlobFailure();
+        return null;
+      }
       if (res && res.statusCode === 200 && res.stream) {
         detectedBlobAccess = access;
+        _clearBlobFailure();
         const text = await new Response(res.stream).text();
         try {
           return JSON.parse(text);
@@ -103,20 +130,24 @@ async function readBlobJson(urlOrPathname) {
           return null;
         }
       }
-      if (res && res.statusCode === 404) return null;
     } catch (e) {
       lastErr = e;
+      _markBlobFailure(e);
+      if (/suspended/i.test(e.message || '')) break;
       continue;
     }
   }
 
-  // Fallback to fetchWithRetry with Authorization header
-  try {
-    const res = await fetchWithRetry(urlOrPathname);
-    return await res.json();
-  } catch (fetchErr) {
-    throw lastErr || fetchErr;
+  // Only fall back to direct HTTP URL fetch if urlOrPathname is an actual URL and store isn't suspended
+  if (typeof urlOrPathname === 'string' && /^https?:\/\//i.test(urlOrPathname) && !(lastErr && /suspended|403 Forbidden/i.test(lastErr.message || ''))) {
+    try {
+      const res = await fetchWithRetry(urlOrPathname, 1, 500);
+      return await res.json();
+    } catch (fetchErr) {
+      throw lastErr || fetchErr;
+    }
   }
+  throw lastErr || new Error('Failed to read blob JSON');
 }
 
 /**
@@ -140,9 +171,11 @@ async function putBlobSafe(pathname, data, options = {}) {
         cacheControlMaxAge: 0
       });
       detectedBlobAccess = access;
+      _clearBlobFailure();
       return res;
     } catch (err) {
       lastErr = err;
+      _markBlobFailure(err);
       const msg = err.message || '';
       if (
         msg.includes('Cannot use public access on a private store') ||
@@ -870,6 +903,9 @@ const LEGACY_COMPLAINTS_BLOB_KEY = 'cms_complaints.json';
 
 async function _readComplaintsBlob() {
   if (!process.env.BLOB_READ_WRITE_TOKEN) return [];
+  if (complaintsBlobCache.data && Date.now() < complaintsBlobCache.expiresAt) {
+    return complaintsBlobCache.data;
+  }
   // Declare results OUTSIDE try so the catch block can reference it safely.
   // Previously results was declared inside try with const — causing a ReferenceError
   // in the catch handler and silently swallowing partial results.
@@ -941,6 +977,7 @@ async function _readComplaintsBlob() {
       // ignore legacy fetch failure
     }
 
+    complaintsBlobCache = { data: results, expiresAt: Date.now() + 15000 };
     return results;
   } catch (e) {
     // Return whatever partial results were collected thus far rather than throwing.
@@ -958,6 +995,7 @@ async function _writeComplaintsBlob(complaintsList) {
 }
 
 async function syncComplaintToBlob(complaintObj) {
+  _invalidateComplaintsCache();
   if (!process.env.BLOB_READ_WRITE_TOKEN || !complaintObj || !complaintObj.id) return;
   const { attachment_path, court_fee_receipt, complainant_national_id, respondent_national_id, respondent_attachment, respondent_fee_receipt, ...safeComplaint } = complaintObj;
 
@@ -1063,9 +1101,14 @@ const USERS_BLOB_KEY = 'cms_users.json';
 
 async function _readUsersBlob() {
   if (!process.env.BLOB_READ_WRITE_TOKEN) return [];
+  if (usersBlobCache.data && Date.now() < usersBlobCache.expiresAt) {
+    return usersBlobCache.data;
+  }
   try {
     const data = await readBlobJson(USERS_BLOB_KEY);
-    return Array.isArray(data) ? data : [];
+    const list = Array.isArray(data) ? data : [];
+    if (list.length > 0) usersBlobCache = { data: list, expiresAt: Date.now() + 15000 };
+    return list;
   } catch (e) {
     console.warn('[UsersBlob] Could not read cms_users.json:', e.message);
     return [];
@@ -1073,9 +1116,11 @@ async function _readUsersBlob() {
 }
 
 async function _writeUsersBlob(usersList) {
+  usersBlobCache = { data: null, expiresAt: 0 };
   if (!process.env.BLOB_READ_WRITE_TOKEN) return;
   try {
     await putBlobSafe(USERS_BLOB_KEY, usersList);
+    usersBlobCache = { data: usersList, expiresAt: Date.now() + 15000 };
     console.log('[UsersBlob] cms_users.json updated with', usersList.length, 'users.');
   } catch (e) {
     console.warn('[UsersBlob] Could not write cms_users.json:', e.message);
@@ -1480,22 +1525,69 @@ function _parseUtcTimestampMs(val) {
   return isNaN(ms) ? 0 : ms;
 }
 
+function _normalizeFilterValue(val) {
+  if (val === undefined || val === null) return '';
+  const s = String(val).trim();
+  if (!s) return '';
+  const lower = s.toLowerCase();
+  if (lower === 'all' || lower === 'all statuses' || lower === 'all categories' || lower === 'all regions') {
+    return '';
+  }
+  return s;
+}
+
+function _matchesComplaintRoleAccess(c, { userId, userEmail, role, assignedToMe, username }) {
+  const upperRole = role ? String(role).toUpperCase().trim() : '';
+  if (['ADMIN', 'CLERK', 'JUDGE'].includes(upperRole)) {
+    if (upperRole === 'JUDGE' && assignedToMe && String(assignedToMe) === 'true' && username) {
+      return (c.assigned_judge || '').toLowerCase() === String(username).toLowerCase();
+    }
+    return true;
+  }
+
+  const emailNorm = userEmail ? String(userEmail).trim().toLowerCase() : '';
+  const idStr = userId !== undefined && userId !== null ? String(userId) : '';
+
+  if (upperRole === 'RESPONDENT') {
+    const respIdMatch = idStr && (
+      String(c.respondent_user_id || '') === idStr ||
+      String(c.respondentId || '') === idStr
+    );
+    const respEmail = (c.respondent_email || c.respondentEmail || '').trim().toLowerCase();
+    const respEmailMatch = Boolean(emailNorm && respEmail && respEmail === emailNorm);
+    return respIdMatch || respEmailMatch;
+  }
+
+  // Citizen / Complainant: match userId OR complainantId OR legacy email fields
+  if (idStr || emailNorm) {
+    const compIdMatch = idStr && (
+      String(c.user_id || '') === idStr ||
+      String(c.complainant_id || '') === idStr ||
+      String(c.complainantId || '') === idStr
+    );
+    const compEmail = (c.complainant_email || c.email || '').trim().toLowerCase();
+    const compEmailMatch = Boolean(emailNorm && compEmail && compEmail === emailNorm);
+    return compIdMatch || compEmailMatch;
+  }
+  return true;
+}
+
 function _applyComplaintListFilters(complaints, filters, resolveUsername = () => 'Anonymous') {
+  const { userId, userEmail, username, role, assignedToMe } = filters || {};
+  const status = _normalizeFilterValue(filters && filters.status);
+  const category = _normalizeFilterValue(filters && filters.category);
+  const region = _normalizeFilterValue(filters && filters.region);
+  const search = filters && filters.search ? String(filters.search).trim() : '';
+
   let result = complaints
     .filter(c => c && c.status !== 'Deleted')
     .map(c => ({
       ...c,
       created_at: c.created_at || c.createdAt || new Date().toISOString(),
       complainant_name: c.complainant_name || resolveUsername(c.user_id)
-    }));
+    }))
+    .filter(c => _matchesComplaintRoleAccess(c, { userId, userEmail, role, assignedToMe, username }));
 
-  const { userId, role, status, category, region, search } = filters;
-  const isStaff = ['ADMIN', 'CLERK', 'JUDGE'].includes(role?.toUpperCase());
-  const isRespondent = role?.toUpperCase() === 'RESPONDENT';
-
-  // INVARIANT: Complaints stay permanently visible to all actors (until explicitly deleted by Admin).
-  // There are NO time-based expiration filters (e.g. no 6-month or 1-year auto-hide).
-  // Furthermore, user requested that all complaints be public to all actors.
   if (status) result = result.filter(c => c.status === status);
   if (category) result = result.filter(c => c.category === category);
   if (region) result = result.filter(c => c.complainant_region === region);
@@ -1517,16 +1609,19 @@ function _applyComplaintListFilters(complaints, filters, resolveUsername = () =>
 }
 
 async function _querySqliteComplaints(filters = {}) {
-  const { userId, role, status, category, region, search } = filters;
+  const { userId, userEmail, username, role, assignedToMe } = filters;
+  const status = _normalizeFilterValue(filters.status);
+  const category = _normalizeFilterValue(filters.category);
+  const region = _normalizeFilterValue(filters.region);
+  const search = filters.search ? String(filters.search).trim() : '';
+
   let query = `
-    SELECT c.*, COALESCE(u.username, 'Anonymous') as complainant_name
+    SELECT c.*, COALESCE(u.username, 'Anonymous') as complainant_name, u.email as complainant_email
     FROM complaints c
     LEFT JOIN users u ON c.user_id = u.id
     WHERE c.status != 'Deleted'
   `;
   const params = [];
-  const isStaff = ['ADMIN', 'CLERK', 'JUDGE'].includes(role?.toUpperCase());
-  const isRespondent = role?.toUpperCase() === 'RESPONDENT';
   if (status) { query += ' AND c.status = ?'; params.push(status); }
   if (category) { query += ' AND c.category = ?'; params.push(category); }
   if (region) { query += ' AND c.complainant_region = ?'; params.push(region); }
@@ -1535,7 +1630,8 @@ async function _querySqliteComplaints(filters = {}) {
     params.push(`%${search}%`, `%${search}%`);
   }
   query += ' ORDER BY c.created_at DESC, c.id DESC';
-  return all(query, params);
+  const rows = await all(query, params);
+  return rows.filter(c => _matchesComplaintRoleAccess(c, { userId, userEmail, role, assignedToMe, username }));
 }
 
 async function getAllComplaintsFromBlob(filters = {}) {
@@ -1546,19 +1642,29 @@ async function getAllComplaintsFromBlob(filters = {}) {
   // on any worker is visible immediately even if blob sync is still in-flight.
   if (process.env.BLOB_READ_WRITE_TOKEN) {
     try {
-      // Read blob with retry — non-fatal if empty or missing
       let blobComplaints = [];
+      let blobReadFailed = false;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const raw = await _readComplaintsBlob();
           if (Array.isArray(raw)) {
             blobComplaints = raw;
+            blobReadFailed = false;
             break;
           }
         } catch (blobErr) {
+          blobReadFailed = true;
           console.warn(`[getAllComplaintsFromBlob] Blob read attempt ${attempt + 1} failed:`, blobErr.message);
+          if (blobSuspensionError) break;
           if (attempt === 0) await new Promise(r => setTimeout(r, 400));
         }
+      }
+      if (blobReadFailed && blobSuspensionError) {
+        const sqliteRows = await _querySqliteComplaints(filters).catch(() => []);
+        if (sqliteRows.length > 0) return sqliteRows;
+        const err = new Error('Vercel Blob storage is suspended or unavailable (' + blobSuspensionError + '). Existing stored cases cannot be loaded until Vercel Blob is unsuspended.');
+        err.code = 'BLOB_STORE_SUSPENDED';
+        throw err;
       }
 
       // Resolve username from in-memory SQLite (best-effort)
@@ -1727,6 +1833,7 @@ module.exports = {
   getAttachmentBlob,
   putBlobSafe,
   fetchWithRetry,
-  readBlobJson
+  readBlobJson,
+  getBlobStatus
 };
 
