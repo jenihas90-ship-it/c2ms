@@ -458,7 +458,10 @@ select:focus {
 .toast {
   position: fixed;
   top: 2rem;
+  bottom: auto;
   right: 2rem;
+  width: auto;
+  height: auto;
   z-index: 1000;
   padding: 1rem 1.6rem;
   border-radius: var(--radius-md);

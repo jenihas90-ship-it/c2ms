@@ -283,6 +283,7 @@
       align-items: center;
       justify-content: center;
       padding: 1rem;
+      overflow-y: auto;
       opacity: 0;
       transition: opacity 0.3s;
     }
@@ -301,6 +302,9 @@
       padding: 2.5rem 2rem;
       width: 100%;
       max-width: 440px;
+      max-height: calc(100vh - 2rem);
+      overflow-y: auto;
+      margin: auto;
       box-shadow: 0 25px 60px rgba(0, 0, 0, 0.2);
       position: relative;
       transform: scale(0.95);
@@ -723,8 +727,12 @@
     /* ── TOAST ── */
     #toast {
       position: fixed;
+      top: auto;
       bottom: 1.5rem;
       right: 1.5rem;
+      width: auto;
+      height: auto;
+      max-width: 380px;
       z-index: 9999;
       padding: 0.75rem 1.25rem;
       border-radius: 10px;
@@ -1604,7 +1612,7 @@
         </div>
         <div class="card-field">
           <label for="reg-username">Username</label>
-          <input type="text" id="reg-username" required placeholder="Choose a username">
+          <input type="text" id="reg-username" required data-validate="username" data-label="Username" placeholder="Choose a username">
         </div>
         <div class="card-field">
           <label for="reg-email">Email</label>
@@ -1613,7 +1621,7 @@
         <div class="card-field" style="display:grid; grid-template-columns:1fr 1fr; gap:0.6rem;">
           <div>
             <label for="reg-phone">Phone (09/07 · 10 digits)</label>
-            <input type="tel" id="reg-phone" required data-validate="eth-phone" data-label="Ethiopian Phone" maxlength="10" placeholder="0911223344">
+            <input type="tel" id="reg-phone" required data-validate="eth-phone" data-label="Ethiopian Phone" placeholder="0911223344">
           </div>
           <div>
             <label for="reg-nid">National ID # (Optional)</label>
@@ -1622,7 +1630,7 @@
         </div>
         <div class="card-field">
           <label for="reg-password">Password</label>
-          <input type="password" id="reg-password" required minlength="8" placeholder="Min. 8 chars, 1 lowercase, 1 special char" oninput="if(typeof updateRegPasswordChecklist==='function') updateRegPasswordChecklist(this.value)">
+          <input type="password" id="reg-password" required data-validate="password" data-label="Password" minlength="8" placeholder="Min. 8 chars, 1 lowercase, 1 special char" oninput="if(typeof updateRegPasswordChecklist==='function') updateRegPasswordChecklist(this.value)">
           <div id="reg-pw-rules" style="margin-top:0.45rem; font-size:0.75rem; line-height:1.5; color:#64748b; display:flex; flex-direction:column; gap:2px;">
             <span id="pw-rule-len"><span class="pw-icon">○</span> At least 8 characters</span>
             <span id="pw-rule-lower"><span class="pw-icon">○</span> At least 1 lowercase letter (a–z)</span>
@@ -1789,9 +1797,9 @@
 
   <div id="toast"></div>
 
-  <script src="/js/utils.js?v=4"></script>
-  <script src="/js/validators.js?v=1"></script>
-  <script src="/js/auth.js?v=3"></script>
+  <script src="/js/utils.js?v=5"></script>
+  <script src="/js/validators.js?v=2"></script>
+  <script src="/js/auth.js?v=4"></script>
   <script>
     /* ── Auth Modal ── */
     function switchTab(tab) {

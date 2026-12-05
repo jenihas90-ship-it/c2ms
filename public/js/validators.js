@@ -14,6 +14,7 @@
     const NUMERIC_RE = /^\d+$/;
     const NAME_RE = /^[\p{L}\s]+$/u;
     const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    const USERNAME_RE = /^[A-Za-z0-9._-]{3,40}$/;
 
     function getFieldLabel(el) {
         return el.getAttribute('data-label') || el.getAttribute('placeholder') || el.getAttribute('name') || 'This field';
@@ -103,17 +104,17 @@
         }
 
         if (type === 'eth-phone') {
-            if (/\D/.test(raw)) {
+            if (/\D/.test(trimmed)) {
                 const msg = 'Phone number must contain digits only (0-9).';
                 showFieldError(inputEl, msg);
                 return { valid: false, error: msg };
             }
-            if (raw.length !== 10) {
+            if (trimmed.length !== 10) {
                 const msg = 'Ethiopian phone number must be strictly 10 digits (e.g. 0911223344).';
                 showFieldError(inputEl, msg);
                 return { valid: false, error: msg };
             }
-            if (!ETH_PHONE_RE.test(raw)) {
+            if (!ETH_PHONE_RE.test(trimmed)) {
                 const msg = 'Ethiopian phone number must start with 09 or 07.';
                 showFieldError(inputEl, msg);
                 return { valid: false, error: msg };
@@ -154,6 +155,22 @@
                 showFieldError(inputEl, msg);
                 return { valid: false, error: msg };
             }
+        } else if (type === 'username') {
+            if (!USERNAME_RE.test(trimmed)) {
+                const msg = 'Username must be 3–40 characters and use only letters, digits, dots, underscores, or hyphens.';
+                showFieldError(inputEl, msg);
+                return { valid: false, error: msg };
+            }
+        } else if (type === 'password') {
+            const pwErrors = [];
+            if (raw.length < 8) pwErrors.push('at least 8 characters');
+            if (!/[a-z]/.test(raw)) pwErrors.push('at least 1 lowercase letter');
+            if (!/[^A-Za-z0-9\s]/.test(raw)) pwErrors.push('at least 1 special character (!@#$%^&*)');
+            if (pwErrors.length > 0) {
+                const msg = `Password must include ${pwErrors.join(', ')}.`;
+                showFieldError(inputEl, msg);
+                return { valid: false, error: msg };
+            }
         }
 
         clearFieldError(inputEl);
@@ -166,7 +183,8 @@
 
         const type = inputEl.getAttribute('data-validate');
         if (type === 'eth-phone') {
-            inputEl.setAttribute('maxlength', '10');
+            // Remove maxlength=10 so pasted phone numbers with leading/trailing spaces are trimmed before 10-digit slicing
+            inputEl.removeAttribute('maxlength');
             inputEl.setAttribute('inputmode', 'numeric');
         } else if (type === 'numeric') {
             inputEl.setAttribute('inputmode', 'numeric');
@@ -178,12 +196,22 @@
             const allowedKeys = ['Backspace', 'Delete', 'Tab', 'Escape', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'];
             if (allowedKeys.includes(e.key)) return;
 
-            if (type === 'eth-phone' || type === 'numeric') {
+            if (type === 'eth-phone') {
                 if (!/^\d$/.test(e.key)) {
                     e.preventDefault();
-                    showFieldError(inputEl, type === 'eth-phone'
-                        ? 'Digits only (0-9). Letters and symbols are blocked.'
-                        : `${getFieldLabel(inputEl)} accepts digits only.`);
+                    showFieldError(inputEl, 'Digits only (0-9). Letters and symbols are blocked.');
+                    return;
+                }
+                const hasSelection = inputEl.selectionStart !== inputEl.selectionEnd;
+                const currentDigits = (inputEl.value || '').replace(/\D/g, '');
+                if (!hasSelection && currentDigits.length >= 10) {
+                    e.preventDefault();
+                    showFieldError(inputEl, 'Ethiopian phone number must be strictly 10 digits (09 or 07 + 8 digits).');
+                }
+            } else if (type === 'numeric') {
+                if (!/^\d$/.test(e.key)) {
+                    e.preventDefault();
+                    showFieldError(inputEl, `${getFieldLabel(inputEl)} accepts digits only.`);
                 }
             } else if (type === 'person-name') {
                 if (e.key.length === 1 && !/^[\p{L}\s]$/u.test(e.key)) {
@@ -198,11 +226,16 @@
             maskInputValue(inputEl);
             if (before !== inputEl.value) {
                 if (type === 'eth-phone') {
-                    showFieldError(inputEl, 'Only digits (0-9) up to 10 characters are allowed.');
-                    return;
+                    // Only show error when non-space invalid characters or extra digits were stripped
+                    if (before.replace(/\s+/g, '') !== inputEl.value) {
+                        showFieldError(inputEl, 'Only digits (0-9) up to 10 characters are allowed.');
+                        return;
+                    }
                 } else if (type === 'numeric') {
-                    showFieldError(inputEl, `${getFieldLabel(inputEl)} accepts digits only.`);
-                    return;
+                    if (before.replace(/\s+/g, '') !== inputEl.value) {
+                        showFieldError(inputEl, `${getFieldLabel(inputEl)} accepts digits only.`);
+                        return;
+                    }
                 } else if (type === 'person-name') {
                     showFieldError(inputEl, `${getFieldLabel(inputEl)} allows letters and spaces only.`);
                     return;
@@ -212,6 +245,10 @@
         });
 
         inputEl.addEventListener('blur', () => {
+            if (type === 'email' || type === 'username' || type === 'eth-phone' || type === 'numeric') {
+                const trimmed = (inputEl.value || '').trim();
+                if (trimmed !== inputEl.value) inputEl.value = trimmed;
+            }
             maskInputValue(inputEl);
             validateField(inputEl, { showEmptyRequired: true });
         });

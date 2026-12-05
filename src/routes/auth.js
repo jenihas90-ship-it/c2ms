@@ -5,13 +5,28 @@ const db = require('../db');
 const validators = require('../validators');
 const { requireLogin } = require('../middleware/auth');
 
-// Register endpoint
+// Register endpoint (completely public)
 router.post('/register', async (req, res) => {
-    const { username, email, password, role, full_name, phone, national_id_number, age, portal } = req.body;
+    const body = req.body || {};
+    const {
+        username,
+        email,
+        password,
+        role,
+        full_name,
+        name,
+        phone,
+        national_id_number,
+        nationalIdNumber,
+        nid,
+        age,
+        portal
+    } = body;
 
-    if (!username || !email || !password) {
-        return res.status(400).json({ error: 'Username, email, and password are required.' });
-    }
+    const rawFullName = full_name !== undefined ? full_name : name;
+    const rawNid = national_id_number !== undefined
+        ? national_id_number
+        : (nationalIdNumber !== undefined ? nationalIdNumber : nid);
 
     const fieldErrors = {};
 
@@ -24,17 +39,31 @@ router.post('/register', async (req, res) => {
     const passwordCheck = validators.validatePassword(password, { required: true });
     if (!passwordCheck.valid) fieldErrors.password = passwordCheck.error;
 
-    const nameCheck = validators.validatePersonName(full_name, { required: false, fieldName: 'Full name' });
+    const nameCheck = validators.validatePersonName(rawFullName, { required: false, fieldName: 'Full name' });
     if (!nameCheck.valid) fieldErrors.full_name = nameCheck.error;
 
     const phoneCheck = validators.validateEthiopianPhone(phone, { required: false, fieldName: 'Phone number' });
     if (!phoneCheck.valid) fieldErrors.phone = phoneCheck.error;
 
-    const nidCheck = validators.validateNumericOnly(national_id_number, { required: false, fieldName: 'National ID number' });
+    const nidCheck = validators.validateNumericOnly(rawNid, { required: false, fieldName: 'National ID number' });
     if (!nidCheck.valid) fieldErrors.national_id_number = nidCheck.error;
 
     const ageCheck = validators.validateNumericOnly(age, { required: false, fieldName: 'Age', min: 18, max: 120 });
     if (!ageCheck.valid) fieldErrors.age = ageCheck.error;
+
+    // Validate & normalize role (supports complainant alias and defaults to CITIZEN)
+    const rawRole = typeof role === 'string' ? role.trim().toUpperCase() : '';
+    const roleAliasMap = { COMPLAINANT: 'CITIZEN' };
+    const normalizedRole = roleAliasMap[rawRole] || rawRole;
+    const validRoles = ['CITIZEN', 'CLERK', 'JUDGE', 'ADMIN', 'RESPONDENT'];
+    let userRole = 'CITIZEN';
+    if (normalizedRole) {
+        if (!validRoles.includes(normalizedRole)) {
+            fieldErrors.role = 'Invalid role selected.';
+        } else {
+            userRole = normalizedRole;
+        }
+    }
 
     if (Object.keys(fieldErrors).length > 0) {
         const firstErr = Object.values(fieldErrors)[0];
@@ -43,10 +72,6 @@ router.post('/register', async (req, res) => {
 
     const cleanUsername = usernameCheck.value;
     const cleanEmail = emailCheck.value;
-
-    // Validate role
-    const validRoles = ['CITIZEN', 'CLERK', 'JUDGE', 'ADMIN', 'RESPONDENT'];
-    const userRole = validRoles.includes(role?.toUpperCase()) ? role.toUpperCase() : 'CITIZEN';
 
     // Strict portal restriction: Respondents must register via Respondent Portal when portal is explicitly 'main'
     if (portal && String(portal).toLowerCase() === 'main' && userRole === 'RESPONDENT') {
@@ -60,12 +85,20 @@ router.post('/register', async (req, res) => {
     try {
         // Check if user exists (case-insensitive for both username and email)
         const existingUser = await db.get(
-            'SELECT id FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)',
+            'SELECT id, username, email FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)',
             [cleanUsername, cleanEmail]
         );
 
         if (existingUser) {
-            return res.status(400).json({ error: 'Username or email already exists.' });
+            const emailTaken = existingUser.email && existingUser.email.toLowerCase() === cleanEmail.toLowerCase();
+            const usernameTaken = existingUser.username && existingUser.username.toLowerCase() === cleanUsername.toLowerCase();
+            const dupFieldErrors = {};
+            if (emailTaken) dupFieldErrors.email = 'Email already exists.';
+            if (usernameTaken) dupFieldErrors.username = 'Username already exists.';
+            const dupMsg = emailTaken && !usernameTaken
+                ? 'Email already exists.'
+                : (usernameTaken && !emailTaken ? 'Username already exists.' : 'Username or email already exists.');
+            return res.status(400).json({ error: dupMsg, fieldErrors: dupFieldErrors });
         }
 
         // Hash password
@@ -115,11 +148,19 @@ router.post('/register', async (req, res) => {
         res.status(201).json({
             message: 'Account created successfully!',
             userId: result.id,
+            role: userRole,
             redirectUrl
         });
     } catch (err) {
         console.error('Registration error:', err);
-        res.status(500).json({ error: 'Registration failed: ' + err.message });
+        const msg = err && err.message ? err.message : '';
+        if (/UNIQUE constraint/i.test(msg)) {
+            return res.status(400).json({ error: 'Username or email already exists.' });
+        }
+        if (/CHECK constraint/i.test(msg)) {
+            return res.status(400).json({ error: 'Invalid account details or role provided.' });
+        }
+        res.status(500).json({ error: 'Registration failed: ' + msg });
     }
 });
 

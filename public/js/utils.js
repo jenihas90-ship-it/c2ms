@@ -102,6 +102,10 @@ async function apiRequest(url, options = {}) {
             }
             const err = new Error(errMsg || 'Server request failed');
             err.status = response.status;
+            if (data && typeof data === 'object') {
+                err.data = data;
+                if (data.fieldErrors) err.fieldErrors = data.fieldErrors;
+            }
             throw err;
         }
 

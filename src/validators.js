@@ -18,7 +18,7 @@ function validateEthiopianPhone(value, { required = false, fieldName = 'Phone nu
       ? { valid: false, error: `${fieldName} is required.` }
       : { valid: true, error: null, value: null };
   }
-  const str = String(value);
+  const str = String(value).trim();
   if (/\D/.test(str)) {
     return { valid: false, error: `${fieldName} must contain digits only (no letters, spaces, or symbols).` };
   }

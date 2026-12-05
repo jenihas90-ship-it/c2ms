@@ -640,8 +640,12 @@
         /* ── Toast ── */
         .toast {
             position: fixed;
+            top: auto;
             bottom: 1.5rem;
             right: 1.5rem;
+            width: auto;
+            height: auto;
+            max-width: 380px;
             z-index: 9999;
             padding: .75rem 1.25rem;
             border-radius: 10px;
@@ -1254,14 +1258,18 @@
         display: none;
         align-items: center;
         justify-content: center;
-        padding: 1.5rem;
+        padding: 1rem;
+        overflow-y: auto;
     ">
         <div style="
             background: #ffffff;
             border-radius: 20px;
-            padding: 2.5rem 2rem;
+            padding: 2.25rem 2rem;
             width: 100%;
             max-width: 440px;
+            max-height: calc(100vh - 2rem);
+            overflow-y: auto;
+            margin: auto;
             box-shadow: 0 30px 70px rgba(0,0,0,0.5);
             color: #1a1a2e;
             font-family: 'Inter', sans-serif;
@@ -1326,7 +1334,7 @@
                 </div>
                 <div style="margin-bottom: 0.75rem;">
                     <label style="display: block; font-size: 0.78rem; font-weight: 600; color: #475569; margin-bottom: 0.3rem;">Username</label>
-                    <input type="text" id="resp-reg-username" required placeholder="Choose a username" style="width: 100%; padding: 0.65rem 0.9rem; border-radius: 10px; border: 1px solid #cbd5e1; font-size: 0.88rem; outline: none; background: #f8fafc; color: #0f172a;">
+                    <input type="text" id="resp-reg-username" required data-validate="username" data-label="Username" placeholder="Choose a username" style="width: 100%; padding: 0.65rem 0.9rem; border-radius: 10px; border: 1px solid #cbd5e1; font-size: 0.88rem; outline: none; background: #f8fafc; color: #0f172a;">
                 </div>
                 <div style="margin-bottom: 0.75rem;">
                     <label style="display: block; font-size: 0.78rem; font-weight: 600; color: #475569; margin-bottom: 0.3rem;">Email Address</label>
@@ -1335,7 +1343,7 @@
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.5rem; margin-bottom:0.75rem;">
                     <div>
                         <label style="display: block; font-size: 0.76rem; font-weight: 600; color: #475569; margin-bottom: 0.3rem;">Phone (09/07 · 10 digits)</label>
-                        <input type="tel" id="resp-reg-phone" required data-validate="eth-phone" data-label="Ethiopian Phone" maxlength="10" placeholder="0911223344" style="width: 100%; padding: 0.65rem 0.8rem; border-radius: 10px; border: 1px solid #cbd5e1; font-size: 0.85rem; outline: none; background: #f8fafc; color: #0f172a;">
+                        <input type="tel" id="resp-reg-phone" required data-validate="eth-phone" data-label="Ethiopian Phone" placeholder="0911223344" style="width: 100%; padding: 0.65rem 0.8rem; border-radius: 10px; border: 1px solid #cbd5e1; font-size: 0.85rem; outline: none; background: #f8fafc; color: #0f172a;">
                     </div>
                     <div>
                         <label style="display: block; font-size: 0.76rem; font-weight: 600; color: #475569; margin-bottom: 0.3rem;">National ID #</label>
@@ -1345,7 +1353,7 @@
                 <div style="margin-bottom: 1rem;">
                     <label
                         style="display: block; font-size: 0.78rem; font-weight: 600; color: #475569; margin-bottom: 0.3rem;">Password</label>
-                    <input type="password" id="resp-reg-password" required minlength="8" placeholder="Min. 8 chars, 1 lowercase, 1 special char" oninput="updateRespPwRules(this.value)" style="
+                    <input type="password" id="resp-reg-password" required data-validate="password" data-label="Password" minlength="8" placeholder="Min. 8 chars, 1 lowercase, 1 special char" oninput="updateRespPwRules(this.value)" style="
                         width: 100%; padding: 0.65rem 0.9rem; border-radius: 10px; border: 1px solid #cbd5e1;
                         font-size: 0.88rem; outline: none; background: #f8fafc; color: #0f172a;
                     ">
@@ -1379,8 +1387,8 @@
     <!-- ===== END RESPONDENT SIGN IN MODAL ===== -->
 
     <!-- Scripts -->
-    <script src="/js/utils.js?v=4"></script>
-    <script src="/js/validators.js?v=1"></script>
+    <script src="/js/utils.js?v=5"></script>
+    <script src="/js/validators.js?v=2"></script>
     <script>
         // ── Global Portal State ──
         let isLoading = false;
@@ -1607,6 +1615,18 @@
         async function handleRespRegister(e) {
             e.preventDefault();
             showRespAuthError('');
+
+            const fullNameEl = document.getElementById('resp-reg-full-name');
+            const usernameEl = document.getElementById('resp-reg-username');
+            const emailEl = document.getElementById('resp-reg-email');
+            const phoneEl = document.getElementById('resp-reg-phone');
+            const nidEl = document.getElementById('resp-reg-nid');
+            const passwordEl = document.getElementById('resp-reg-password');
+
+            [fullNameEl, usernameEl, emailEl, phoneEl, nidEl].forEach(el => {
+                if (el && typeof el.value === 'string') el.value = el.value.trim();
+            });
+
             if (window.StrictValidator) {
                 const check = window.StrictValidator.validateContainer('#resp-register-form');
                 if (!check.isValid) {
@@ -1615,16 +1635,21 @@
                     return;
                 }
             }
-            const full_name = document.getElementById('resp-reg-full-name')?.value?.trim() || '';
-            const username = document.getElementById('resp-reg-username').value.trim();
-            const email = document.getElementById('resp-reg-email').value.trim();
-            const phone = document.getElementById('resp-reg-phone')?.value?.trim() || '';
-            const national_id_number = document.getElementById('resp-reg-nid')?.value?.trim() || '';
-            const password = document.getElementById('resp-reg-password').value;
+            const full_name = fullNameEl?.value?.trim() || '';
+            const username = usernameEl.value.trim();
+            const email = emailEl.value.trim();
+            const phone = phoneEl?.value?.trim() || '';
+            const national_id_number = nidEl?.value?.trim() || '';
+            const password = passwordEl.value;
             const btn = document.getElementById('resp-reg-btn');
 
             if (!password || password.length < 8 || !/[a-z]/.test(password) || !/[^A-Za-z0-9\s]/.test(password)) {
-                showRespAuthError('Password must be at least 8 characters and include at least 1 lowercase letter and 1 special character.');
+                const pwMsg = 'Password must be at least 8 characters and include at least 1 lowercase letter and 1 special character.';
+                if (window.StrictValidator && passwordEl) {
+                    window.StrictValidator.showFieldError(passwordEl, pwMsg);
+                    passwordEl.focus();
+                }
+                showRespAuthError(pwMsg);
                 return;
             }
 
@@ -1640,6 +1665,19 @@
                 document.getElementById('resp-auth-overlay').style.display = 'none';
                 initPortal();
             } catch (err) {
+                if (err.fieldErrors && window.StrictValidator) {
+                    const fieldMap = {
+                        full_name: fullNameEl,
+                        username: usernameEl,
+                        email: emailEl,
+                        phone: phoneEl,
+                        national_id_number: nidEl,
+                        password: passwordEl
+                    };
+                    Object.entries(err.fieldErrors).forEach(([k, msg]) => {
+                        if (fieldMap[k] && msg) window.StrictValidator.showFieldError(fieldMap[k], msg);
+                    });
+                }
                 showRespAuthError(err.message || 'Registration failed.');
             } finally {
                 btn.disabled = false;
@@ -1670,7 +1708,8 @@
                 } catch (authErr) {
                     console.error('Auth verification call failed:', authErr);
                     if (authErr.status === 401 || (authErr.message && (authErr.message.includes('401') || authErr.message.toLowerCase().includes('unauthorized')))) {
-                        handleAuthExpired();
+                        document.getElementById('resp-auth-overlay').style.display = 'flex';
+                        updateProfileUI({ username: 'Sign In' });
                         return;
                     }
                     throw authErr;
@@ -1730,6 +1769,7 @@
 
         // Global polling for real-time updates without refreshing
         setInterval(() => {
+            if (!currentUser) return;
             if (document.getElementById('page-cases').classList.contains('active') || document.getElementById('page-overview').classList.contains('active')) {
                 loadCases(true);
             }

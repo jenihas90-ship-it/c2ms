@@ -116,6 +116,19 @@ function updateRegPasswordChecklist(password) {
 async function handleRegister(event) {
     event.preventDefault();
 
+    const fullNameEl = document.getElementById('reg-full-name');
+    const usernameEl = document.getElementById('reg-username');
+    const emailEl = document.getElementById('reg-email');
+    const phoneEl = document.getElementById('reg-phone');
+    const nidEl = document.getElementById('reg-nid');
+    const passwordEl = document.getElementById('reg-password');
+    const roleEl = document.getElementById('reg-role');
+
+    // Trim whitespace before validating so leading/trailing spaces never break valid input
+    [fullNameEl, usernameEl, emailEl, phoneEl, nidEl].forEach(el => {
+        if (el && typeof el.value === 'string') el.value = el.value.trim();
+    });
+
     if (window.StrictValidator) {
         const check = window.StrictValidator.validateContainer('#register-form');
         if (!check.isValid) {
@@ -125,18 +138,23 @@ async function handleRegister(event) {
         }
     }
 
-    const full_name = document.getElementById('reg-full-name')?.value?.trim() || '';
-    const username = document.getElementById('reg-username').value.trim();
-    const email = document.getElementById('reg-email').value.trim();
-    const phone = document.getElementById('reg-phone')?.value?.trim() || '';
-    const national_id_number = document.getElementById('reg-nid')?.value?.trim() || '';
-    const password = document.getElementById('reg-password').value;
-    const role = document.getElementById('reg-role').value;
+    const full_name = fullNameEl?.value?.trim() || '';
+    const username = usernameEl ? usernameEl.value.trim() : '';
+    const email = emailEl ? emailEl.value.trim() : '';
+    const phone = phoneEl?.value?.trim() || '';
+    const national_id_number = nidEl?.value?.trim() || '';
+    const password = passwordEl ? passwordEl.value : '';
+    const role = roleEl && roleEl.value ? roleEl.value : 'CITIZEN';
     const submitBtn = event.target.querySelector('button[type="submit"]');
 
     const pwErrors = validateStrongPassword(password);
     if (pwErrors.length > 0) {
-        showAuthFeedback('Password must include ' + pwErrors.join(', ') + '.', true);
+        const pwMsg = 'Password must include ' + pwErrors.join(', ') + '.';
+        if (window.StrictValidator && passwordEl) {
+            window.StrictValidator.showFieldError(passwordEl, pwMsg);
+            passwordEl.focus();
+        }
+        showAuthFeedback(pwMsg, true);
         return;
     }
 
@@ -166,6 +184,19 @@ async function handleRegister(event) {
         }, 1000);
 
     } catch (error) {
+        if (error.fieldErrors && window.StrictValidator) {
+            const fieldMap = {
+                full_name: fullNameEl,
+                username: usernameEl,
+                email: emailEl,
+                phone: phoneEl,
+                national_id_number: nidEl,
+                password: passwordEl
+            };
+            Object.entries(error.fieldErrors).forEach(([k, msg]) => {
+                if (fieldMap[k] && msg) window.StrictValidator.showFieldError(fieldMap[k], msg);
+            });
+        }
         showAuthFeedback(error.message || 'Registration failed. Try again.', true);
     } finally {
         submitBtn.disabled = false;
