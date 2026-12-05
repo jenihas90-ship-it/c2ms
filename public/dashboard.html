@@ -211,6 +211,8 @@
                                 </select>
                                 <select id="filter-status" onchange="loadComplaintsList()">
                                     <option value="">All Statuses</option>
+                                    <option value="Pending Clerk Review">Pending Clerk Review</option>
+                                    <option value="Verified / Sent to Respondent">Verified / Sent to Respondent</option>
                                     <option value="Filed">Filed (New)</option>
                                     <option value="Pending">Pending</option>
                                     <option value="Under Review">Under Review</option>
@@ -773,6 +775,38 @@
                             <span>📎</span> View Attachment File
                         </a>
                     </div>
+
+                    <!-- Court Fee Receipt Verification Viewer -->
+                    <div id="inspect-fee-receipt-container" class="hidden" style="margin-top:0.85rem; padding:0.75rem 0.9rem; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                            <div>
+                                <div class="inspector-label" style="margin-bottom:2px;">Court Fee Receipt</div>
+                                <div id="inspect-fee-meta" style="font-size:0.82rem; color:#475569;">Checking receipt status…</div>
+                            </div>
+                            <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+                                <button type="button" id="inspect-fee-preview-btn" onclick="openFeeReceiptPreview()" class="attachment-link-btn" style="cursor:pointer; background:#eff6ff; border:1px solid #93c5fd; color:#1d4ed8; font-weight:600;">
+                                    <span>🧾</span> View Court Fee Receipt
+                                </button>
+                                <a href="#" id="inspect-fee-download-link" target="_blank" class="attachment-link-btn" style="font-size:0.82rem;">
+                                    <span>⬇</span> Open Raw
+                                </a>
+                            </div>
+                        </div>
+                        <div id="inspect-fee-rejection-note" class="hidden" style="margin-top:0.5rem; font-size:0.8rem; color:#b91c1c; background:#fef2f2; padding:0.45rem 0.65rem; border-radius:6px; border:1px solid #fecaca;"></div>
+                    </div>
+
+                    <!-- National ID & Respondent Fee links (staff only) -->
+                    <div id="inspect-national-id-container" class="hidden" style="margin-top:0.75rem; display:flex; gap:0.5rem; flex-wrap:wrap;">
+                        <span id="inspect-complainant-id-row" class="hidden">
+                            <a href="#" id="inspect-complainant-id-link" target="_blank" class="attachment-link-btn">🪪 View Complainant National ID</a>
+                        </span>
+                        <span id="inspect-respondent-id-row" class="hidden">
+                            <a href="#" id="inspect-respondent-id-link" target="_blank" class="attachment-link-btn">🪪 View Respondent National ID</a>
+                        </span>
+                        <span id="inspect-respondent-fee-row" class="hidden">
+                            <a href="#" id="inspect-respondent-fee-link" target="_blank" class="attachment-link-btn">🧾 View Respondent Fee Receipt</a>
+                        </span>
+                    </div>
                 </article>
 
                 <!-- ===== FORMAL RESPONSE ===== -->
@@ -858,15 +892,21 @@
 
                     <!-- Clerk Controls -->
                     <div class="role-clerk hidden"
-                        style="display: flex; gap: 0.8rem; margin-top: 0.5rem; flex-wrap: wrap;">
-                        <span class="inspector-label" style="margin-right: 0.5rem; width:100%;">Clerk Actions:</span>
+                        style="display: flex; gap: 0.65rem; margin-top: 0.5rem; flex-wrap: wrap;">
+                        <span class="inspector-label" style="margin-right: 0.5rem; width:100%;">Registry Clerk Fee Review &amp; Dispatch:</span>
+                        <button id="clerk-view-receipt-btn" type="button" class="status-badge"
+                            style="cursor: pointer; background:#eff6ff; border: 1px solid #3b82f6; color:#1d4ed8;"
+                            onclick="openFeeReceiptPreview()">🧾 View Court Fee Receipt</button>
+                        <button id="clerk-serve-btn" type="button" class="status-badge hidden"
+                            style="cursor: pointer; background:#15803d; border: 1px solid #16a34a; color:#ffffff; font-weight:700;"
+                            onclick="serveComplaint()">✅ Verify Fee &amp; Approve / Send Notice to Respondent</button>
+                        <button id="clerk-reject-receipt-btn" type="button" class="status-badge hidden"
+                            style="cursor: pointer; background:#dc2626; border: 1px solid #b91c1c; color:#ffffff;"
+                            onclick="rejectFeeReceipt()">❌ Reject / Request Valid Receipt</button>
                         <button class="status-badge status-pending-badge" style="cursor: pointer;"
                             onclick="updateStatusAPI('Pending')">Set Pending</button>
                         <button class="status-badge status-progress-badge" style="cursor: pointer;"
                             onclick="updateStatusAPI('In Progress')">In Progress</button>
-                        <button id="clerk-serve-btn" class="status-badge hidden"
-                            style="cursor: pointer; background:#1f3a26; border: 1px solid #3fb950; color:#6ee787;"
-                            onclick="serveComplaint()">📨 Serve Notice</button>
                         <button class="status-badge status-edit-badge"
                             style="cursor: pointer; background:#ffd166; color:#000;" onclick="openScheduleHearing()">📅
                             Schedule Hearing</button>
@@ -1071,9 +1111,9 @@
     <!-- JavaScript Scripts -->
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script src="/js/i18n.js?v=multi-v1"></script>
-    <script src="/js/utils.js?v=5"></script>
+    <script src="/js/utils.js?v=6"></script>
     <script src="/js/validators.js?v=2"></script>
-    <script src="/js/dashboard.js?v=6"></script>
+    <script src="/js/dashboard.js?v=7"></script>
 </body>
 
 </html>

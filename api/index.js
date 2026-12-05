@@ -74,23 +74,23 @@ app.use((err, req, res, next) => {
     res.status(status).json({ error: err.message || 'Internal Server Error' });
 });
 
-// Initialize database before handling requests
-let dbInitPromise = null;
+// Initialize database once per cold start before handling requests
 const originalHandler = app;
 
 module.exports = async (req, res) => {
-    if (!dbInitPromise) {
-        dbInitPromise = db.initDatabase().catch(err => {
-            console.error('Failed to initialize database:', err);
-            dbInitPromise = null; // allow retry on next request
-            throw err;
-        });
-    }
-
-    try {
-        await dbInitPromise;
-    } catch (err) {
-        return res.status(500).json({ error: 'Database initialization failed: ' + err.message });
+    if (!globalThis.__cmsDbInitialized) {
+        if (!globalThis.__cmsAppInitPromise) {
+            globalThis.__cmsAppInitPromise = db.initDatabase().catch(err => {
+                console.error('Failed to initialize database:', err);
+                globalThis.__cmsAppInitPromise = null; // allow retry on next request
+                throw err;
+            });
+        }
+        try {
+            await globalThis.__cmsAppInitPromise;
+        } catch (err) {
+            return res.status(err.code === 'DB_NOT_CONFIGURED' ? 503 : 500).json({ error: 'Database initialization failed: ' + err.message });
+        }
     }
 
     return originalHandler(req, res);

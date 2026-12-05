@@ -637,6 +637,19 @@
             }
         }
 
+        .btn-spinner {
+            display: inline-block;
+            width: 14px;
+            height: 14px;
+            border: 2px solid rgba(255,255,255,0.4);
+            border-top-color: #ffffff;
+            border-radius: 50%;
+            animation: respSpin 0.7s linear infinite;
+            vertical-align: middle;
+            margin-right: 6px;
+        }
+        @keyframes respSpin { to { transform: rotate(360deg); } }
+
         /* ── Toast ── */
         .toast {
             position: fixed;
@@ -1387,7 +1400,7 @@
     <!-- ===== END RESPONDENT SIGN IN MODAL ===== -->
 
     <!-- Scripts -->
-    <script src="/js/utils.js?v=5"></script>
+    <script src="/js/utils.js?v=6"></script>
     <script src="/js/validators.js?v=2"></script>
     <script>
         // ── Global Portal State ──
@@ -1576,7 +1589,9 @@
             const loginIdentifier = document.getElementById('resp-login-id').value.trim();
             const password = document.getElementById('resp-login-pass').value;
             const btn = document.getElementById('resp-login-btn');
+            const origHtml = btn.innerHTML;
             btn.disabled = true;
+            btn.innerHTML = '<span class="btn-spinner"></span> Signing in…';
 
             try {
                 const res = await apiRequest('/api/auth/login', {
@@ -1587,6 +1602,7 @@
                 showToast('Sign in successful!');
                 if (res.user && res.user.role === 'RESPONDENT') {
                     currentUser = res.user;
+                    if (typeof setCachedSessionUser === 'function') setCachedSessionUser(res.user);
                     document.getElementById('resp-auth-overlay').style.display = 'none';
                     initPortal();
                 } else {
@@ -1596,6 +1612,7 @@
                 showRespAuthError(err.message || 'Invalid username/email or password.');
             } finally {
                 btn.disabled = false;
+                btn.innerHTML = origHtml;
             }
         }
 

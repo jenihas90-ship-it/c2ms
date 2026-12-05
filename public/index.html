@@ -429,6 +429,33 @@
       transition: transform 0.2s, box-shadow 0.2s;
     }
 
+    .btn-spinner {
+      display: inline-block;
+      width: 15px;
+      height: 15px;
+      border: 2px solid rgba(255,255,255,0.4);
+      border-top-color: #ffffff;
+      border-radius: 50%;
+      animation: cmsSpin 0.7s linear infinite;
+      vertical-align: middle;
+      margin-right: 6px;
+    }
+
+    @keyframes cmsSpin {
+      to { transform: rotate(360deg); }
+    }
+
+    .card-submit {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .card-submit:disabled {
+      opacity: 0.78;
+      cursor: wait;
+    }
+
     .card-submit:hover {
       transform: translateY(-1px);
       box-shadow: 0 8px 24px rgba(99, 102, 241, 0.4);
@@ -1797,9 +1824,9 @@
 
   <div id="toast"></div>
 
-  <script src="/js/utils.js?v=5"></script>
+  <script src="/js/utils.js?v=6"></script>
   <script src="/js/validators.js?v=2"></script>
-  <script src="/js/auth.js?v=4"></script>
+  <script src="/js/auth.js?v=5"></script>
   <script>
     /* ── Auth Modal ── */
     function switchTab(tab) {

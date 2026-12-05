@@ -18,8 +18,8 @@ router.get('/stats', requireRole(['ADMIN', 'CLERK', 'JUDGE']), async (req, res) 
         const active = allComplaints.filter(c => c.status !== 'Deleted');
 
         const total = active.length;
-        const pending = active.filter(c => c.status === 'Pending' || c.status === 'Filed').length;
-        const inProgress = active.filter(c => ['In Progress', 'Under Review', 'Scheduled'].includes(c.status)).length;
+        const pending = active.filter(c => ['Pending', 'Filed', 'Pending Clerk Review', 'Submitted'].includes(c.status)).length;
+        const inProgress = active.filter(c => ['In Progress', 'Under Review', 'Scheduled', 'Verified / Sent to Respondent'].includes(c.status)).length;
         const resolved = active.filter(c => c.status === 'Resolved').length;
 
         // Use the permanent blob-backed filed count for "Total Filed" metric

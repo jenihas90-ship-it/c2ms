@@ -5,41 +5,123 @@ const requireRole = require('../middleware/roleCheck');
 const notifications = require('../notifications');
 const validators = require('../validators');
 
-// POST /api/clerk/serve
-// Clerk officially serves the complaint to the respondent
-router.post('/serve', requireRole(['CLERK', 'ADMIN']), async (req, res) => {
+// POST /api/clerk/approve-send (and /serve alias)
+// Registry Clerk verifies the court fee receipt, approves the case, marks "Verified / Sent to Respondent",
+// and manually triggers official email/portal notification to the respondent.
+async function handleApproveAndSend(req, res) {
     const { complaint_id } = req.body;
     if (!complaint_id) return res.status(400).json({ error: 'Complaint ID required.' });
 
     try {
-        const existing = await db.get('SELECT id, status FROM complaints WHERE id = ?', [complaint_id]);
+        const existing = await db.get('SELECT id, user_id, title, case_number, status, court_fee_receipt, is_served FROM complaints WHERE id = ?', [complaint_id]);
         if (!existing) return res.status(404).json({ error: 'Complaint not found.' });
         if (['Closed', 'Completed'].includes(existing.status)) {
             return res.status(403).json({ error: `Case is "${existing.status}" and locked against modifications.` });
         }
 
-        await db.run('UPDATE complaints SET is_served = 1, status = \'In Progress\' WHERE id = ?', [complaint_id]);
+        await db.run(
+            `UPDATE complaints
+             SET is_served = 1,
+                 court_fee_paid = 1,
+                 fee_verified = 1,
+                 fee_rejection_reason = NULL,
+                 status = 'Verified / Sent to Respondent',
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            [complaint_id]
+        );
 
-        // Sync served state to Vercel Blob so it persists across cold starts
-        const updatedComplaint = await db.get('SELECT * FROM complaints WHERE id = ?', [complaint_id]);
-        if (updatedComplaint) {
-            await db.syncComplaintToBlob(updatedComplaint).catch(err =>
-                console.error('[Serve] Failed to sync served complaint to blob:', err.message)
-            );
-        }
-
-        // Send SMS/Telegram to respondent — this fires at the exact moment
-        // the complaint becomes visible on the respondent's page (is_served = 1)
+        // Manually dispatch official court notice email (+ portal link) to respondent
+        let respondentNotified = false;
         try {
-            await notifications.notifyRespondentOfComplaint(complaint_id);
+            respondentNotified = await notifications.notifyRespondentOfComplaint(complaint_id);
         } catch (notifErr) {
-            console.error('notifyRespondent failed:', notifErr.message || notifErr);
+            console.error('[ApproveSend] notifyRespondent failed:', notifErr.message || notifErr);
         }
 
-        res.json({ message: 'Complaint has been served to the respondent.' });
+        // Notify complainant and judges that the case has passed clerk review
+        try {
+            const caseRef = existing.case_number || '#' + existing.id;
+            await notifications.createInAppNotification(
+                existing.user_id,
+                `✅ Your court fee receipt for Case ${caseRef} ("${existing.title}") was verified by the Registry Clerk. Official notice has been sent to the Respondent.`,
+                existing.id
+            );
+            const judges = await db.all("SELECT id FROM users WHERE LOWER(role) = 'judge'");
+            for (const j of judges) {
+                await notifications.createInAppNotification(
+                    j.id,
+                    `⚖️ Case ${caseRef} ("${existing.title}") verified by Clerk and sent to Respondent — ready for judicial docket.`,
+                    existing.id
+                );
+            }
+        } catch (notifyErr) {
+            console.warn('[ApproveSend] Secondary notifications failed:', notifyErr.message);
+        }
+
+        res.json({
+            message: 'Court fee verified & official notice emailed to Respondent.',
+            status: 'Verified / Sent to Respondent',
+            respondentNotified: Boolean(respondentNotified)
+        });
     } catch (err) {
-        console.error('Serve complaint error:', err);
-        res.status(500).json({ error: 'Failed to serve complaint.' });
+        console.error('Approve & send complaint error:', err);
+        res.status(500).json({ error: 'Failed to verify fee and send notice.' });
+    }
+}
+
+router.post('/approve-send', requireRole(['CLERK', 'ADMIN']), handleApproveAndSend);
+router.post('/serve', requireRole(['CLERK', 'ADMIN']), handleApproveAndSend);
+
+// POST /api/clerk/reject-receipt
+// Registry Clerk rejects an invalid fee receipt and requests a valid receipt from complainant WITHOUT notifying respondent.
+router.post('/reject-receipt', requireRole(['CLERK', 'ADMIN']), async (req, res) => {
+    const { complaint_id, reason } = req.body;
+    if (!complaint_id) return res.status(400).json({ error: 'Complaint ID required.' });
+    const cleanReason = (reason && String(reason).trim()) || 'Invalid or unreadable court fee receipt. Please submit a valid payment receipt.';
+
+    try {
+        const existing = await db.get(
+            'SELECT c.id, c.user_id, c.title, c.case_number, c.status, COALESCE(NULLIF(c.complainant_email, \'\'), u.email) AS complainant_email FROM complaints c LEFT JOIN users u ON c.user_id = u.id WHERE c.id = ?',
+            [complaint_id]
+        );
+        if (!existing) return res.status(404).json({ error: 'Complaint not found.' });
+        if (['Closed', 'Completed'].includes(existing.status)) {
+            return res.status(403).json({ error: `Case is "${existing.status}" and locked against modifications.` });
+        }
+
+        await db.run(
+            `UPDATE complaints
+             SET fee_verified = 0,
+                 court_fee_paid = 0,
+                 fee_rejection_reason = ?,
+                 status = 'Rejected',
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            [cleanReason, complaint_id]
+        );
+
+        const caseRef = existing.case_number || '#' + existing.id;
+        await notifications.createInAppNotification(
+            existing.user_id,
+            `❌ Court Fee Receipt Rejected for Case ${caseRef} ("${existing.title}"): ${cleanReason}`,
+            existing.id
+        );
+        if (existing.complainant_email) {
+            await notifications.sendMail({
+                to: existing.complainant_email,
+                subject: `Action Required: Court Fee Receipt Rejected — Case ${caseRef}`,
+                text: `Your court fee receipt for complaint "${existing.title}" (${caseRef}) could not be verified.\n\nReason: ${cleanReason}\n\nPlease re-submit with a valid court fee receipt. No notice has been sent to the respondent.`
+            }).catch(() => { });
+        }
+
+        res.json({
+            message: 'Fee receipt rejected and complainant notified to submit a valid receipt.',
+            status: 'Rejected'
+        });
+    } catch (err) {
+        console.error('Reject receipt error:', err);
+        res.status(500).json({ error: 'Failed to reject fee receipt.' });
     }
 });
 

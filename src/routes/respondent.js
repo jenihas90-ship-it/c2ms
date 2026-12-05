@@ -69,9 +69,9 @@ router.get('/cases', requireRespondent, async (req, res) => {
         const user = await db.get('SELECT id, email, username, phone, national_id_number FROM users WHERE id = ?', [req.session.userId]);
         if (!user) return res.status(404).json({ error: 'User not found.' });
 
-        // Force rehydrate complaints so fresh cases from any worker are visible immediately
-        const allCases = await db.getAllComplaintsFromBlob({});
-        const matched = (allCases || []).filter(c => c.status !== 'Deleted' && isRespondentMatched(c, user));
+        // Fetch verified complaints matching this respondent
+        const allCases = await db.getAllComplaintsFromBlob({ userId: user.id, userEmail: user.email, role: 'RESPONDENT' });
+        const matched = (allCases || []).filter(c => c.status !== 'Deleted' && !['Pending Clerk Review', 'Submitted'].includes(c.status) && isRespondentMatched(c, user));
 
         res.json({ cases: matched, respondentEmail: user.email });
     } catch (err) {
@@ -107,6 +107,9 @@ router.get('/case/:id', requireRespondent, async (req, res) => {
         }
 
         if (!complaint) return res.status(404).json({ error: 'Case not found.' });
+        if (['Pending Clerk Review', 'Submitted'].includes(complaint.status)) {
+            return res.status(403).json({ error: 'This case is still pending Registry Clerk verification.' });
+        }
 
         if (!isRespondentMatched(complaint, user)) {
             return res.status(403).json({ error: 'You are not the named respondent on this case.' });

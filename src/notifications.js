@@ -116,7 +116,11 @@ async function notifyNewComplaint(complaintId) {
     }
 
     // Acknowledge complainant
-    await sendMail({ to: c.email, subject: `Your complaint #${c.id} has been received`, text: `We received your complaint titled: ${c.title}. Our team will review it.` });
+    await sendMail({
+      to: c.email,
+      subject: `Your complaint #${c.id} has been received (Pending Clerk Review)`,
+      text: `We received your complaint titled "${c.title}". Status: Pending Clerk Review.\n\nA Registry Clerk will verify your filing and court fee receipt before official notice is sent to the respondent.`
+    });
   } catch (err) {
     console.error('notifyNewComplaint error:', err);
   }
@@ -185,10 +189,10 @@ async function notifyStaffNewComplaint(complaintId) {
     if (!c) return;
 
     const staffUsers = await db.all(
-      "SELECT id, role FROM users WHERE role IN ('ADMIN', 'CLERK', 'JUDGE', 'admin', 'clerk', 'judge')"
+      "SELECT id, role FROM users WHERE LOWER(role) IN ('admin', 'clerk')"
     );
 
-    const msg = `📋 New complaint #${c.case_number || c.id} filed: "${c.title}" (${c.category}). Click to review.`;
+    const msg = `📋 New complaint #${c.case_number || c.id} ("Pending Clerk Review"): "${c.title}" (${c.category}). Please inspect the court fee receipt before serving notice.`;
 
     for (const staff of staffUsers) {
       await createInAppNotification(staff.id, msg, c.id);
@@ -212,12 +216,16 @@ async function notifyStatusChange(complaintId, newStatus) {
     await createInAppNotification(c.user_id, `⚖️ Case ${caseRef} ("${c.title}") status changed to: ${newStatus}`, c.id);
     if (c.email) tasks.push(sendMail({ to: c.email, subject, text }));
 
-    // Notify respondent (in-app + email)
-    const respUsers = await findRespondentUsersForCase(c);
-    for (const ru of respUsers) {
-      await createInAppNotification(ru.id, `⚖️ Case ${caseRef} ("${c.title}") status changed to: ${newStatus}`, c.id);
+    // Never notify respondent if case is rejected at clerk review or still pending clerk review
+    const isBeforeServe = ['Pending Clerk Review', 'Submitted', 'Rejected'].includes(newStatus) && !c.is_served;
+    if (!isBeforeServe) {
+      // Notify respondent (in-app + email)
+      const respUsers = await findRespondentUsersForCase(c);
+      for (const ru of respUsers) {
+        await createInAppNotification(ru.id, `⚖️ Case ${caseRef} ("${c.title}") status changed to: ${newStatus}`, c.id);
+      }
     }
-    if (c.respondent_email) {
+    if (!isBeforeServe && c.respondent_email) {
       tasks.push(sendMail({
         to: c.respondent_email,
         subject: `⚖️ Case ${caseRef} Status Update: ${newStatus}`,

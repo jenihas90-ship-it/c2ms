@@ -53,19 +53,26 @@ async function handleLogin(event) {
     const password = document.getElementById('login-password').value;
     const submitBtn = event.target.querySelector('button[type="submit"]');
 
+    const origBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+
     try {
-        submitBtn.disabled = true;
-        submitBtn.classList.add('loading');
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.classList.add('loading');
+            submitBtn.innerHTML = '<span class="btn-spinner"></span> Signing in…';
+        }
 
         const response = await apiRequest('/api/auth/login', {
             method: 'POST',
             body: JSON.stringify({ loginIdentifier, password, portal: 'main' })
         });
 
+        if (response.user && typeof setCachedSessionUser === 'function') {
+            setCachedSessionUser(response.user);
+        }
+
         showAuthFeedback('Logged in successfully! Redirecting...', false);
-        setTimeout(() => {
-            window.location.href = response.redirectUrl || '/dashboard.html';
-        }, 1000);
+        window.location.href = response.redirectUrl || '/dashboard.html';
     } catch (error) {
         const msg = error.message || 'Login failed. Please try again.';
         showAuthFeedback(msg, true);
@@ -75,8 +82,11 @@ async function handleLogin(event) {
             }, 2200);
         }
     } finally {
-        submitBtn.disabled = false;
-        submitBtn.classList.remove('loading');
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.classList.remove('loading');
+            submitBtn.innerHTML = origBtnHtml;
+        }
     }
 }
 
@@ -158,9 +168,14 @@ async function handleRegister(event) {
         return;
     }
 
+    const origBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+
     try {
-        submitBtn.disabled = true;
-        submitBtn.classList.add('loading');
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.classList.add('loading');
+            submitBtn.innerHTML = '<span class="btn-spinner"></span> Creating account…';
+        }
 
         const response = await apiRequest('/api/auth/register', {
             method: 'POST',
@@ -176,12 +191,20 @@ async function handleRegister(event) {
             })
         });
 
-        showAuthFeedback('Registration successful! Redirecting…', false);
+        if (typeof setCachedSessionUser === 'function') {
+            setCachedSessionUser({
+                id: response.userId,
+                username,
+                email,
+                role: response.role || role || 'CITIZEN',
+                full_name,
+                phone,
+                national_id_number
+            });
+        }
 
-        // Auto-login: server has already set the session, redirect directly
-        setTimeout(() => {
-            window.location.href = response.redirectUrl || '/dashboard.html';
-        }, 1000);
+        showAuthFeedback('Registration successful! Redirecting…', false);
+        window.location.href = response.redirectUrl || '/dashboard.html';
 
     } catch (error) {
         if (error.fieldErrors && window.StrictValidator) {
@@ -199,7 +222,10 @@ async function handleRegister(event) {
         }
         showAuthFeedback(error.message || 'Registration failed. Try again.', true);
     } finally {
-        submitBtn.disabled = false;
-        submitBtn.classList.remove('loading');
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.classList.remove('loading');
+            submitBtn.innerHTML = origBtnHtml;
+        }
     }
 }

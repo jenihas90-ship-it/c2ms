@@ -122,23 +122,55 @@ async function apiRequest(url, options = {}) {
     }
 }
 
+// Session user cache helpers (cuts redundant auth waterfalls on page load)
+function getCachedSessionUser() {
+    try {
+        const raw = sessionStorage.getItem('cms_user') || localStorage.getItem('cms_user');
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return (parsed && parsed.id && parsed.role) ? parsed : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function setCachedSessionUser(user) {
+    try {
+        if (user && user.id) {
+            const payload = JSON.stringify(user);
+            sessionStorage.setItem('cms_user', payload);
+            localStorage.setItem('cms_user', payload);
+        }
+    } catch (_) { }
+}
+
+function clearCachedSessionUser() {
+    try {
+        sessionStorage.removeItem('cms_user');
+        localStorage.removeItem('cms_user');
+    } catch (_) { }
+}
+
 // Global active session validation
 async function checkAuthSession(isAuthPage = false) {
     try {
         const data = await apiRequest('/api/auth/me');
-        if (data.loggedIn) {
+        if (data.loggedIn && data.user) {
+            setCachedSessionUser(data.user);
             return data.user;
         } else {
+            clearCachedSessionUser();
             if (!isAuthPage) {
                 // Logged out user hitting protected page -> redirect to login.
                 // Use replace() so the protected page is removed from history.
-                window.location.replace('/');
+                window.location.replace('/?login=true');
             }
             return null;
         }
     } catch (error) {
         if (!isAuthPage) {
-            window.location.replace('/');
+            clearCachedSessionUser();
+            window.location.replace('/?login=true');
         }
         return null;
     }

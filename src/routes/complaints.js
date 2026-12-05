@@ -107,12 +107,21 @@ router.post('/', requireLogin, uploadFieldsMiddleware, async (req, res) => {
     }
 
     const userId = req.session.userId;
-    // Convert file to base64 data URI to store in memory SQLite for serverless logic
+    let complainantEmail = req.session.email || '';
+    if (!complainantEmail && userId) {
+        try {
+            const uRow = await db.get('SELECT email FROM users WHERE id = ?', [userId]);
+            if (uRow && uRow.email) complainantEmail = uRow.email;
+        } catch (_) { }
+    }
+
+    // Store attachments cleanly as data URI strings inside Postgres
     let attachmentPath = null;
     let certPath = null;
     let nationalIdPath = null;
-
-    let feeReceiptPath = null;
+    let feeReceiptPath = (req.body.court_fee_receipt_url && /^https?:\/\//i.test(String(req.body.court_fee_receipt_url).trim()))
+        ? String(req.body.court_fee_receipt_url).trim()
+        : null;
     if (req.files) {
         if (req.files.attachment && req.files.attachment.length > 0) {
             const file = req.files.attachment[0];
@@ -146,14 +155,14 @@ router.post('/', requireLogin, uploadFieldsMiddleware, async (req, res) => {
     try {
         const result = await db.run(
             `INSERT INTO complaints (
-                user_id, title, category, court_name, court_address, case_number, hearing_date, plaintiff_name, defendant_name, parties, description, priority, status, attachment_path,
+                user_id, complainant_email, title, category, court_name, court_address, case_number, hearing_date, plaintiff_name, defendant_name, parties, description, priority, status, attachment_path,
                 complainant_phone, complainant_country, complainant_region, complainant_woreda, complainant_kebele, complainant_nid_number, complainant_age, complainant_language, complainant_national_id,
                 respondent_phone, respondent_email, respondent_country, respondent_region, respondent_woreda, respondent_kebele, respondent_nid_number, respondent_language,
-                court_fee_method, court_fee_receipt
+                court_fee_method, court_fee_receipt, is_served, fee_verified
             ) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Filed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Clerk Review', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
             [
-                userId, title, category, court_name, court_address, (case_number && String(case_number).trim()) || 'Pending Assignment', hearing_date || null, cleanCompName, cleanRespName, parties || null, description, priority, attachmentPath || null,
+                userId, complainantEmail || null, title, category, court_name, court_address, (case_number && String(case_number).trim()) || 'Pending Assignment', hearing_date || null, cleanCompName, cleanRespName, parties || null, description, priority, attachmentPath || null,
                 compPhoneCheck.value || null, complainant_country || null, complainant_region || null, complainant_woreda || null, compKebeleCheck.value || null, compNidCheck.value || null, compAgeCheck.value ? Number(compAgeCheck.value) : null, complainant_language || null, nationalIdPath || null,
                 respPhoneCheck.value || null, respEmailCheck.value || null, respondent_country || null, respondent_region || null, respondent_woreda || null, respKebeleCheck.value || null, respNidCheck.value || null, respondent_language || null,
                 court_fee_method || null, feeReceiptPath || null
@@ -181,19 +190,19 @@ router.post('/', requireLogin, uploadFieldsMiddleware, async (req, res) => {
             await db.syncComplaintToBlob(newComplaint).catch(err => console.error('[Blob] Failed to sync new complaint:', err.message));
         }
 
-        // Dispatch notifications concurrently with a 4.5s timeout cap so Vercel never times out with 504 HTML
+        // Do NOT automatically notify respondent on submission; Registry Clerk must verify court fee receipt first
         await Promise.race([
             Promise.allSettled([
                 notifications.notifyNewComplaint(result.id).catch(err => console.error('notifyNewComplaint failed', err)),
-                notifications.notifyRespondentOfComplaint(result.id).catch(err => console.error('notifyRespondentOfComplaint failed:', err.message || err)),
                 notifications.notifyStaffNewComplaint(result.id).catch(err => console.error('notifyStaffNewComplaint failed', err))
             ]),
             new Promise(resolve => setTimeout(resolve, 4500))
         ]);
 
         res.status(201).json({
-            message: 'Complaint submitted successfully!',
-            complaintId: result.id
+            message: 'Complaint submitted successfully and is Pending Clerk Review.',
+            complaintId: result.id,
+            status: 'Pending Clerk Review'
         });
     } catch (err) {
         console.error('Create complaint error:', err);
@@ -229,8 +238,8 @@ router.get('/stats', requireLogin, async (req, res) => {
             username: req.session.username,
             role
         });
-        const pending = list.filter(c => c.status === 'Pending' || c.status === 'Filed').length;
-        const inProgress = list.filter(c => ['In Progress', 'Under Review', 'Scheduled'].includes(c.status)).length;
+        const pending = list.filter(c => ['Pending', 'Filed', 'Pending Clerk Review', 'Submitted'].includes(c.status)).length;
+        const inProgress = list.filter(c => ['In Progress', 'Under Review', 'Scheduled', 'Verified / Sent to Respondent'].includes(c.status)).length;
         const resolved = list.filter(c => c.status === 'Resolved').length;
         const total = list.length;
 
@@ -318,9 +327,11 @@ router.get('/:id', requireLogin, async (req, res) => {
             return res.status(404).json({ error: 'Complaint not found.' });
         }
 
-        // Authorization: User must be either staff or creator of the complaint
-        // However, per user request, all complaints are now visible to all actors globally.
-        const isStaff = ['ADMIN', 'CLERK', 'JUDGE'].includes(role?.toUpperCase());
+        const upperRole = role ? String(role).toUpperCase() : '';
+        if (['Pending Clerk Review', 'Submitted'].includes(complaint.status) && !['ADMIN', 'CLERK'].includes(upperRole) && Number(complaint.user_id) !== Number(userId)) {
+            return res.status(403).json({ error: 'This complaint is Pending Clerk Review and is not yet released to other parties.' });
+        }
+        const isStaff = ['ADMIN', 'CLERK', 'JUDGE'].includes(upperRole);
 
         // Fetch remarks timeline
         const remarks = await db.all(
@@ -470,6 +481,53 @@ router.get('/:id/respondent_national_id', requireLogin, async (req, res) => {
     }
 });
 
+// Serve complainant court fee receipt file (Clerk, Admin, Judge, or filing Complainant)
+router.get('/:id/court_fee_receipt', requireLogin, async (req, res) => {
+    const complaintId = req.params.id;
+    if (!/^\d+$/.test(String(complaintId))) {
+        return res.status(404).json({ error: 'Complaint not found.' });
+    }
+    const userId = req.session.userId;
+    const upperRole = (req.session.role || '').toUpperCase();
+
+    try {
+        const complaint = await db.get('SELECT user_id, court_fee_receipt FROM complaints WHERE id = ?', [Number(complaintId)]);
+        if (!complaint) return res.status(404).json({ error: 'Complaint not found.' });
+
+        const isStaff = ['ADMIN', 'CLERK', 'JUDGE'].includes(upperRole);
+        if (!isStaff && Number(complaint.user_id) !== Number(userId)) {
+            return res.status(403).json({ error: 'Forbidden. Only registry staff or the filing complainant can view this court fee receipt.' });
+        }
+
+        if (!complaint.court_fee_receipt) {
+            return res.status(404).json({ error: 'No court fee receipt uploaded for this case.' });
+        }
+
+        const receipt = String(complaint.court_fee_receipt).trim();
+        if (/^https?:\/\//i.test(receipt)) {
+            return res.redirect(receipt);
+        }
+
+        if (receipt.startsWith('data:')) {
+            const commaIdx = receipt.indexOf(',');
+            if (commaIdx > 0) {
+                const header = receipt.slice(0, commaIdx);
+                const b64 = receipt.slice(commaIdx + 1);
+                const mimeMatch = header.match(/:(.*?);/);
+                const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+                const ext = mime.includes('pdf') ? 'pdf' : (mime.split('/')[1] || 'bin');
+                res.setHeader('Content-Type', mime);
+                res.setHeader('Content-Disposition', `inline; filename="court-fee-receipt-${complaintId}.${ext}"`);
+                return res.send(Buffer.from(b64, 'base64'));
+            }
+        }
+        res.status(404).json({ error: 'Invalid court fee receipt format.' });
+    } catch (err) {
+        console.error('Court fee receipt error:', err);
+        res.status(500).json({ error: 'Internal Server Error while loading court fee receipt.' });
+    }
+});
+
 // Serve respondent fee receipt file
 router.get('/:id/respondent_fee_receipt', requireLogin, async (req, res) => {
     const complaintId = req.params.id;
@@ -605,9 +663,9 @@ router.patch('/:id/status', requireRole(['ADMIN', 'CLERK']), async (req, res) =>
         const params = [];
 
         if (status) {
-            let validStatuses = ['Filed', 'Pending', 'In Progress', 'Under Review', 'Scheduled', 'Resolved', 'Rejected', 'Closed', 'Completed'];
+            let validStatuses = ['Pending Clerk Review', 'Submitted', 'Verified / Sent to Respondent', 'Filed', 'Pending', 'In Progress', 'Under Review', 'Scheduled', 'Resolved', 'Rejected', 'Closed', 'Completed'];
             if (role?.toUpperCase() === 'CLERK') {
-                validStatuses = ['Pending', 'Under Review', 'Scheduled', 'Rejected'];
+                validStatuses = ['Pending Clerk Review', 'Verified / Sent to Respondent', 'Pending', 'Under Review', 'In Progress', 'Scheduled', 'Rejected'];
             }
             if (!validStatuses.includes(status)) {
                 return res.status(403).json({ error: 'Invalid status or you do not have permission to set this status.' });
@@ -699,15 +757,16 @@ router.patch('/:id', requireLogin, async (req, res) => {
 
         // RBAC logic to determine if the user can edit this complaint
         const upperRole = role?.toUpperCase();
+        const isPendingEditable = ['Filed', 'Pending', 'Pending Clerk Review', 'Submitted'].includes(complaint.status);
         if (upperRole === 'CITIZEN' || role === 'complainant') {
             if (complaint.user_id !== userId) {
                 return res.status(403).json({ error: 'Forbidden. You can only edit your own complaints.' });
             }
-            if (complaint.status !== 'Filed' && complaint.status !== 'Pending') {
+            if (!isPendingEditable) {
                 return res.status(403).json({ error: 'Forbidden. You cannot edit a complaint after it is officially accepted.' });
             }
         } else if (upperRole === 'CLERK') {
-            if (complaint.status !== 'Filed' && complaint.status !== 'Pending') {
+            if (!isPendingEditable) {
                 return res.status(403).json({ error: 'Forbidden. Clerks can only edit before judicial review.' });
             }
         } else if (upperRole !== 'ADMIN' && role !== 'admin') {

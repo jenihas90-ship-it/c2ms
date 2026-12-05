@@ -5,11 +5,21 @@ let searchTimeout = null;
 let remarkPollTimer = null;
 let dashboardRefreshTimer = null; // auto-refresh timer (every 30s)
 
-// Initialize on DOM ready
+// Initialize on DOM ready — render immediately from cached session while validating /api/auth/me
 document.addEventListener('DOMContentLoaded', async () => {
-    currentUser = await checkAuthSession(false);
-    if (currentUser) {
+    const cached = (typeof getCachedSessionUser === 'function') ? getCachedSessionUser() : null;
+    if (cached && (cached.role || '').toUpperCase() !== 'RESPONDENT') {
+        currentUser = cached;
         setupDashboardView();
+    }
+
+    const verifiedUser = await checkAuthSession(false);
+    if (verifiedUser) {
+        const changed = !cached || Number(cached.id) !== Number(verifiedUser.id) || String(cached.role) !== String(verifiedUser.role);
+        currentUser = verifiedUser;
+        if (changed) {
+            setupDashboardView();
+        }
     }
 
     // Populate country dropdowns
@@ -160,8 +170,8 @@ async function calculateComplainantMetrics() {
             const raw = await apiRequest('/api/complaints');
             const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.complaints) ? raw.complaints : []);
             document.getElementById('metric-total-val').textContent = list.length;
-            document.getElementById('metric-pending-val').textContent = list.filter(c => c.status === 'Pending' || c.status === 'Filed').length;
-            document.getElementById('metric-progress-val').textContent = list.filter(c => c.status === 'In Progress' || c.status === 'Under Review').length;
+            document.getElementById('metric-pending-val').textContent = list.filter(c => ['Pending', 'Filed', 'Pending Clerk Review', 'Submitted'].includes(c.status)).length;
+            document.getElementById('metric-progress-val').textContent = list.filter(c => ['In Progress', 'Under Review', 'Scheduled', 'Verified / Sent to Respondent'].includes(c.status)).length;
             document.getElementById('metric-resolved-val').textContent = list.filter(c => c.status === 'Resolved').length;
         } catch (_) { /* silently fail */ }
     }
@@ -300,8 +310,9 @@ async function loadComplaintsList(silent = false) {
         data.forEach(item => {
             // Map statuses & priorities
             let statusClass = 'status-pending-badge';
-            if (item.status === 'In Progress') statusClass = 'status-progress-badge';
-            else if (item.status === 'Resolved') statusClass = 'status-resolved-badge';
+            if (['In Progress', 'Verified / Sent to Respondent', 'Under Review', 'Scheduled'].includes(item.status)) statusClass = 'status-progress-badge';
+            else if (['Resolved', 'Completed'].includes(item.status)) statusClass = 'status-resolved-badge';
+            else if (item.status === 'Rejected') statusClass = 'status-reject-badge';
 
             let prioClass = 'prio-med-badge';
             if (item.priority === 'Low') prioClass = 'prio-low-badge';
@@ -415,9 +426,10 @@ async function openDetailsInspector(id) {
         const statusEl = document.getElementById('inspect-status-badge');
         statusEl.className = 'status-badge';
         statusEl.textContent = c.status;
-        if (c.status === 'Pending') statusEl.classList.add('status-pending-badge');
-        else if (c.status === 'In Progress') statusEl.classList.add('status-progress-badge');
-        else if (c.status === 'Resolved') statusEl.classList.add('status-resolved-badge');
+        if (['Pending', 'Filed', 'Pending Clerk Review', 'Submitted'].includes(c.status)) statusEl.classList.add('status-pending-badge');
+        else if (['In Progress', 'Verified / Sent to Respondent', 'Under Review', 'Scheduled'].includes(c.status)) statusEl.classList.add('status-progress-badge');
+        else if (['Resolved', 'Completed'].includes(c.status)) statusEl.classList.add('status-resolved-badge');
+        else if (c.status === 'Rejected') statusEl.classList.add('status-reject-badge');
 
         // Priority pill class mapping
         const prioEl = document.getElementById('inspect-priority-pill');
@@ -436,8 +448,48 @@ async function openDetailsInspector(id) {
             docContainer.classList.add('hidden');
         }
 
+        const isStaffViewer = currentUser && ['ADMIN', 'CLERK', 'JUDGE'].includes((currentUser.role || '').toUpperCase());
+
+        // Court Fee Receipt card (visible to Staff and filing Complainant)
+        const feeContainer = document.getElementById('inspect-fee-receipt-container');
+        const hasCourtFeeReceipt = Boolean(c.court_fee_receipt || c.has_fee_receipt);
+        if (feeContainer) {
+            if (isStaffViewer || (currentUser && Number(c.user_id) === Number(currentUser.id))) {
+                feeContainer.classList.remove('hidden');
+                const metaEl = document.getElementById('inspect-fee-meta');
+                const dlLink = document.getElementById('inspect-fee-download-link');
+                const prevBtn = document.getElementById('inspect-fee-preview-btn');
+                const rejEl = document.getElementById('inspect-fee-rejection-note');
+
+                const statusText = c.fee_verified
+                    ? '✅ Verified & Approved'
+                    : (c.status === 'Rejected' ? '❌ Rejected (Invalid Receipt)' : '⏳ Pending Clerk Review');
+                if (metaEl) {
+                    metaEl.textContent = `Method: ${c.court_fee_method || 'Not specified'} · ${statusText}${hasCourtFeeReceipt ? '' : ' · No receipt uploaded'}`;
+                }
+                if (dlLink) {
+                    dlLink.href = `/api/complaints/${c.id}/court_fee_receipt`;
+                    dlLink.style.display = hasCourtFeeReceipt ? '' : 'none';
+                }
+                if (prevBtn) {
+                    prevBtn.disabled = !hasCourtFeeReceipt;
+                    prevBtn.style.opacity = hasCourtFeeReceipt ? '1' : '0.5';
+                }
+                if (rejEl) {
+                    if (c.fee_rejection_reason) {
+                        rejEl.textContent = `Rejection Reason: ${c.fee_rejection_reason}`;
+                        rejEl.classList.remove('hidden');
+                    } else {
+                        rejEl.textContent = '';
+                        rejEl.classList.add('hidden');
+                    }
+                }
+            } else {
+                feeContainer.classList.add('hidden');
+            }
+        }
+
         // National ID links (staff only: Clerk, Judge, Admin)
-        const isStaffViewer = currentUser && ['ADMIN', 'admin', 'CLERK', 'JUDGE'].includes(currentUser.role);
         const nationalIdContainer = document.getElementById('inspect-national-id-container');
         const complainantIdRow = document.getElementById('inspect-complainant-id-row');
         const respondentIdRow = document.getElementById('inspect-respondent-id-row');
@@ -470,21 +522,34 @@ async function openDetailsInspector(id) {
         }
 
         // Show citizen edit button if eligible
-        if (currentUser && currentUser.role === 'CITIZEN' && c.user_id === currentUser.id && (c.status === 'Filed' || c.status === 'Pending')) {
-            document.getElementById('citizen-edit-btn').classList.remove('hidden');
-        } else if (document.getElementById('citizen-edit-btn')) {
-            document.getElementById('citizen-edit-btn').classList.add('hidden');
+        if (currentUser && (currentUser.role || '').toUpperCase() === 'CITIZEN' && Number(c.user_id) === Number(currentUser.id) && ['Filed', 'Pending', 'Pending Clerk Review', 'Submitted'].includes(c.status)) {
+            document.getElementById('citizen-edit-btn')?.classList.remove('hidden');
+        } else {
+            document.getElementById('citizen-edit-btn')?.classList.add('hidden');
         }
 
-        // Show Clerk "Serve Notice" button if not yet served
+        // Clerk fee approval / rejection actions
+        const roleUpper = (currentUser?.role || '').toUpperCase();
+        const isClerkOrAdmin = ['CLERK', 'ADMIN'].includes(roleUpper);
         const serveBtn = document.getElementById('clerk-serve-btn');
+        const rejectReceiptBtn = document.getElementById('clerk-reject-receipt-btn');
+        const viewReceiptBtn = document.getElementById('clerk-view-receipt-btn');
+        if (viewReceiptBtn) {
+            viewReceiptBtn.disabled = !hasCourtFeeReceipt;
+            viewReceiptBtn.style.opacity = hasCourtFeeReceipt ? '1' : '0.5';
+        }
         if (serveBtn) {
-            const roleUpper = (currentUser?.role || '').toUpperCase();
-            const isClerkOrAdmin = ['CLERK', 'ADMIN'].includes(roleUpper);
-            if (isClerkOrAdmin && !c.is_served) {
+            if (isClerkOrAdmin && (!c.is_served || c.status === 'Pending Clerk Review' || c.status === 'Rejected')) {
                 serveBtn.classList.remove('hidden');
             } else {
                 serveBtn.classList.add('hidden');
+            }
+        }
+        if (rejectReceiptBtn) {
+            if (isClerkOrAdmin && !['Closed', 'Completed'].includes(c.status)) {
+                rejectReceiptBtn.classList.remove('hidden');
+            } else {
+                rejectReceiptBtn.classList.add('hidden');
             }
         }
 
@@ -553,7 +618,7 @@ async function openDetailsInspector(id) {
         const remarkBtn = document.querySelector('#remark-form button[type="submit"]');
         if (remarkBox) remarkBox.disabled = isCaseLocked;
         if (remarkBtn) remarkBtn.disabled = isCaseLocked;
-        ['judge-notify-btn', 'judge-judgment-btn', 'judge-status-btn', 'citizen-edit-btn', 'clerk-serve-btn'].forEach(btnId => {
+        ['judge-notify-btn', 'judge-judgment-btn', 'judge-status-btn', 'citizen-edit-btn', 'clerk-serve-btn', 'clerk-reject-receipt-btn'].forEach(btnId => {
             const b = document.getElementById(btnId);
             if (b) b.disabled = isCaseLocked;
         });
@@ -1154,7 +1219,7 @@ async function handleFileComplaint(event) {
             body: formData
         });
 
-        showToast('Complaint filed successfully. Court registry notified!');
+        showToast('Complaint submitted! Status: Pending Clerk Review.');
 
         // Reset form fields
         event.target.reset();
@@ -1389,6 +1454,7 @@ function triggerSearch() {
 
 // Clear active system session
 async function handleLogout() {
+    if (typeof clearCachedSessionUser === 'function') clearCachedSessionUser();
     try {
         await apiRequest('/api/auth/logout', { method: 'POST' });
         showToast('Logging out...');
@@ -1470,7 +1536,7 @@ async function citizenEdit() {
     try {
         const data = await apiRequest(`/api/complaints/${currentComplaintId}`);
         const c = data.complaint;
-        if (c.status !== 'Filed' && c.status !== 'Pending') {
+        if (!['Filed', 'Pending', 'Pending Clerk Review', 'Submitted'].includes(c.status)) {
             showToast('Cannot edit complaint after it is officially accepted.', true);
             return;
         }
@@ -1560,31 +1626,101 @@ async function openScheduleHearing() {
     }
 }
 
+async function openFeeReceiptPreview() {
+    if (!currentComplaintId) return;
+    const url = `/api/complaints/${currentComplaintId}/court_fee_receipt`;
+    try {
+        const res = await fetch(url, { credentials: 'include', cache: 'no-store' });
+        if (!res.ok) {
+            let errMsg = 'No court fee receipt available for this case.';
+            try { const j = await res.json(); if (j.error) errMsg = j.error; } catch (_) { }
+            showToast(errMsg, true);
+            return;
+        }
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        const blob = await res.blob();
+        const objUrl = URL.createObjectURL(blob);
+
+        let bodyHtml = '';
+        if (ct.includes('pdf')) {
+            bodyHtml = `<iframe src="${objUrl}" style="width:100%;height:420px;border:1px solid #cbd5e1;border-radius:8px;"></iframe>`;
+        } else if (ct.startsWith('image/')) {
+            bodyHtml = `<img src="${objUrl}" alt="Court Fee Receipt" style="max-width:100%;max-height:420px;border-radius:8px;border:1px solid #cbd5e1;object-fit:contain;">`;
+        } else {
+            bodyHtml = `<p style="font-size:0.9rem;color:#475569;">Receipt loaded (${escapeHTML(ct || 'file')}). Click below to open or download.</p>`;
+        }
+
+        await Swal.fire({
+            title: `🧾 Court Fee Receipt · Case #${currentComplaintId}`,
+            html: `${bodyHtml}<div style="margin-top:0.75rem;"><a href="${url}" target="_blank" style="color:#2563eb;font-weight:600;text-decoration:none;">⬇ Open / Download Receipt in New Tab</a></div>`,
+            width: 680,
+            confirmButtonText: 'Close',
+            didClose: () => { try { URL.revokeObjectURL(objUrl); } catch (_) { } }
+        });
+    } catch (err) {
+        showToast(err.message || 'Could not load court fee receipt.', true);
+    }
+}
+
 async function serveComplaint() {
     if (!currentComplaintId) return;
 
     const result = await Swal.fire({
-        title: 'Serve Complaint?',
-        text: "Are you sure you want to officially serve this complaint to the respondent? They will be notified immediately via SMS/Email.",
-        icon: 'warning',
+        title: 'Verify Fee & Send Notice to Respondent?',
+        text: "Have you verified the Court Fee Receipt? Clicking Approve will mark the case 'Verified / Sent to Respondent' and immediately email the official court notice with the Respondent Portal link.",
+        icon: 'question',
         showCancelButton: true,
-        confirmButtonColor: '#3fb950',
-        cancelButtonColor: '#d33',
-        confirmButtonText: 'Yes, serve notice'
+        confirmButtonColor: '#15803d',
+        cancelButtonColor: '#64748b',
+        confirmButtonText: '✅ Approve & Send Notice'
     });
 
     if (!result.isConfirmed) return;
 
+    const btn = document.getElementById('clerk-serve-btn');
+    if (btn) btn.disabled = true;
     try {
-        await apiRequest('/api/clerk/serve', {
+        const res = await apiRequest('/api/clerk/approve-send', {
             method: 'POST',
             body: JSON.stringify({ complaint_id: currentComplaintId })
         });
-        showToast('Complaint successfully served to respondent.');
+        showToast(res.message || 'Court fee verified and official notice sent to respondent!');
         await openDetailsInspector(currentComplaintId);
         await refreshDashboardData();
     } catch (err) {
-        showToast(err.message || 'Failed to serve complaint.', true);
+        showToast(err.message || 'Failed to verify fee and send notice.', true);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function rejectFeeReceipt() {
+    if (!currentComplaintId) return;
+
+    const { value: reason, isConfirmed } = await Swal.fire({
+        title: 'Reject / Request Valid Receipt',
+        input: 'textarea',
+        inputLabel: 'Reason for rejecting the court fee receipt (sent only to the complainant):',
+        inputPlaceholder: 'e.g., Receipt image is blurry, wrong amount, or invalid reference number.',
+        inputValue: 'Invalid or unreadable court fee receipt. Please submit a valid payment receipt.',
+        showCancelButton: true,
+        confirmButtonColor: '#dc2626',
+        confirmButtonText: '❌ Reject Receipt',
+        inputValidator: (v) => (!v || !v.trim()) ? 'Please enter a rejection reason for the complainant.' : null
+    });
+
+    if (!isConfirmed) return;
+
+    try {
+        const res = await apiRequest('/api/clerk/reject-receipt', {
+            method: 'POST',
+            body: JSON.stringify({ complaint_id: currentComplaintId, reason: reason.trim() })
+        });
+        showToast(res.message || 'Receipt rejected and complainant notified.');
+        await openDetailsInspector(currentComplaintId);
+        await refreshDashboardData();
+    } catch (err) {
+        showToast(err.message || 'Failed to reject receipt.', true);
     }
 }
 

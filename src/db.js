@@ -1,6 +1,5 @@
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
 const { Pool } = require('pg');
 
 const POSTGRES_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.DATABASE_URL_UNPOOLED || '';
@@ -25,6 +24,24 @@ const DEFAULT_USERS = [
   ['landlord_john', 'jenihas90@gmail.com', DEFAULT_USER_HASHES.respondent, 'RESPONDENT']
 ];
 
+const ALLOWED_COMPLAINT_STATUSES = [
+  'Pending Clerk Review',
+  'Submitted',
+  'Verified / Sent to Respondent',
+  'Pending',
+  'In Progress',
+  'Resolved',
+  'Rejected',
+  'Filed',
+  'Under Review',
+  'Scheduled',
+  'Judgment Awaited',
+  'Closed',
+  'Completed',
+  'Appeal Filed',
+  'Deleted'
+];
+
 const TABLES_WITH_SERIAL_ID = new Set([
   'users',
   'complaints',
@@ -36,10 +53,6 @@ const TABLES_WITH_SERIAL_ID = new Set([
   'sms_logs',
   'in_app_notifications'
 ]);
-
-let pgPool = null;
-let pgInitPromise = null;
-let pgSchemaReady = false;
 
 // Local dev SQLite fallback state (only used when DATABASE_URL is absent on local dev)
 let db = null;
@@ -54,20 +67,20 @@ function _getPool() {
     err.code = 'DB_NOT_CONFIGURED';
     throw err;
   }
-  if (!pgPool) {
+  if (!globalThis.__cmsPgPool) {
     const isLocalPg = /localhost|127\.0\.0\.1/i.test(POSTGRES_URL);
-    pgPool = new Pool({
+    globalThis.__cmsPgPool = new Pool({
       connectionString: POSTGRES_URL,
       ssl: isLocalPg ? false : { rejectUnauthorized: false },
-      max: 5,
-      idleTimeoutMillis: 20000,
+      max: 8,
+      idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 10000
     });
-    pgPool.on('error', (err) => {
+    globalThis.__cmsPgPool.on('error', (err) => {
       console.error('[Postgres Pool Error]', err.message);
     });
   }
-  return pgPool;
+  return globalThis.__cmsPgPool;
 }
 
 /**
@@ -134,11 +147,13 @@ function _toPgSql(sql) {
 }
 
 async function _ensurePostgresSchema() {
-  if (pgSchemaReady) return;
-  if (pgInitPromise) return pgInitPromise;
+  // Run initialization & seeding ONLY ONCE per server cold start
+  if (globalThis.__cmsDbInitialized) return;
+  if (globalThis.__cmsDbInitPromise) return globalThis.__cmsDbInitPromise;
 
-  pgInitPromise = (async () => {
+  globalThis.__cmsDbInitPromise = (async () => {
     const pool = _getPool();
+    const statusListSql = ALLOWED_COMPLAINT_STATUSES.map(s => `'${s}'`).join(', ');
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS users (
@@ -171,11 +186,12 @@ async function _ensurePostgresSchema() {
         hearing_date TEXT,
         description TEXT NOT NULL,
         priority TEXT CHECK(priority IN ('Low', 'Medium', 'High', 'Urgent')) NOT NULL,
-        status TEXT CHECK(status IN ('Pending', 'In Progress', 'Resolved', 'Rejected', 'Filed', 'Under Review', 'Scheduled', 'Judgment Awaited', 'Closed', 'Completed', 'Appeal Filed', 'Deleted')) DEFAULT 'Filed',
+        status TEXT CHECK(status IN (${statusListSql})) DEFAULT 'Pending Clerk Review',
         assignment_status TEXT CHECK(assignment_status IN ('Unassigned', 'Assigned to Judge', 'Assigned to Court')) DEFAULT 'Unassigned',
         assigned_judge TEXT,
         attachment_path TEXT,
         legal_representation TEXT,
+        complainant_email TEXT,
         complainant_phone TEXT,
         complainant_country TEXT,
         complainant_region TEXT,
@@ -202,6 +218,8 @@ async function _ensurePostgresSchema() {
         court_fee_receipt TEXT,
         court_fee_method TEXT,
         respondent_fee_receipt TEXT,
+        fee_verified INTEGER DEFAULT 0,
+        fee_rejection_reason TEXT,
         is_served INTEGER DEFAULT 0,
         formal_response TEXT,
         respondent_user_id INTEGER,
@@ -226,6 +244,7 @@ async function _ensurePostgresSchema() {
     const complaintMigrations = [
       "court_address TEXT NOT NULL DEFAULT ''",
       "court_jurisdiction TEXT NOT NULL DEFAULT ''",
+      'complainant_email TEXT',
       'complainant_phone TEXT', 'complainant_country TEXT', 'complainant_region TEXT', 'complainant_woreda TEXT',
       'complainant_kebele TEXT', 'complainant_nid_number TEXT', 'complainant_age INTEGER',
       'respondent_phone TEXT', 'respondent_email TEXT', 'respondent_country TEXT', 'respondent_region TEXT',
@@ -234,6 +253,7 @@ async function _ensurePostgresSchema() {
       'complainant_national_id TEXT', 'respondent_national_id TEXT',
       'court_fee_required INTEGER DEFAULT 0', 'court_fee_amount DOUBLE PRECISION DEFAULT 0',
       'court_fee_paid INTEGER DEFAULT 0', 'court_fee_method TEXT', 'court_fee_receipt TEXT', 'respondent_fee_receipt TEXT',
+      'fee_verified INTEGER DEFAULT 0', 'fee_rejection_reason TEXT',
       'is_served INTEGER DEFAULT 0', 'formal_response TEXT', 'respondent_user_id INTEGER',
       'respondent_attachment TEXT', 'respondent_attachment_name TEXT',
       'updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP'
@@ -241,6 +261,36 @@ async function _ensurePostgresSchema() {
     for (const colDef of complaintMigrations) {
       await pool.query(`ALTER TABLE complaints ADD COLUMN IF NOT EXISTS ${colDef}`);
     }
+
+    // Ensure status CHECK constraint allows 'Pending Clerk Review' & 'Verified / Sent to Respondent' on existing tables
+    try {
+      const checkRes = await pool.query(`
+        SELECT c.conname, pg_get_constraintdef(c.oid) AS def
+        FROM pg_constraint c
+        JOIN pg_class t ON c.conrelid = t.oid
+        WHERE t.relname = 'complaints' AND c.contype = 'c'
+      `);
+      for (const row of checkRes.rows) {
+        if (row.def && row.def.includes('status') && (!row.def.includes('Pending Clerk Review') || !row.def.includes('Verified / Sent to Respondent'))) {
+          await pool.query(`ALTER TABLE complaints DROP CONSTRAINT IF EXISTS "${row.conname}"`);
+        }
+      }
+      const hasUpgraded = checkRes.rows.some(r => r.def && r.def.includes('Pending Clerk Review') && r.def.includes('Verified / Sent to Respondent'));
+      if (!hasUpgraded) {
+        await pool.query(`ALTER TABLE complaints ADD CONSTRAINT complaints_status_check CHECK (status IN (${statusListSql}))`);
+      }
+    } catch (conErr) {
+      console.warn('[Postgres] Status constraint check skipped:', conErr.message);
+    }
+
+    // Performance indexes
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email))');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username))');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_complaints_status ON complaints(status)');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_complaints_user_id ON complaints(user_id)');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_complaints_complainant_email ON complaints(complainant_email)');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_complaints_respondent_email ON complaints(respondent_email)');
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS remarks (
@@ -347,15 +397,15 @@ async function _ensurePostgresSchema() {
       console.log('[Postgres] Seeded default accounts into empty users table.');
     }
 
-    pgSchemaReady = true;
-    console.log('[Postgres] Schema verified and ready.');
+    globalThis.__cmsDbInitialized = true;
+    console.log('[Postgres] Schema, indexes, and singleton pool ready.');
   })().catch((err) => {
-    pgInitPromise = null;
-    pgSchemaReady = false;
+    globalThis.__cmsDbInitPromise = null;
+    globalThis.__cmsDbInitialized = false;
     throw err;
   });
 
-  return pgInitPromise;
+  return globalThis.__cmsDbInitPromise;
 }
 
 // ─────────────────────────────────────────────────────────
@@ -366,12 +416,37 @@ function _ensureSqliteMigrations(database) {
   for (const colDef of userCols) {
     try { database.run(`ALTER TABLE users ADD COLUMN ${colDef}`); } catch (_) { }
   }
+
+  // Upgrade complaints table CHECK constraint if missing 'Pending Clerk Review' or 'Verified / Sent to Respondent'
+  try {
+    const tblRes = database.exec("SELECT sql FROM sqlite_master WHERE type='table' AND name='complaints'");
+    const tblSql = (tblRes.length > 0 && tblRes[0].values.length > 0) ? String(tblRes[0].values[0][0] || '') : '';
+    if (tblSql && !tblSql.includes('Pending Clerk Review')) {
+      const statusListSql = ALLOWED_COMPLAINT_STATUSES.map(s => `'${s}'`).join(', ');
+      const updatedSql = tblSql.replace(/status\s+TEXT\s+CHECK\s*\(\s*status\s+IN\s*\([^)]+\)\s*\)/i, `status TEXT CHECK(status IN (${statusListSql}))`);
+      if (updatedSql !== tblSql) {
+        const colInfo = database.exec('PRAGMA table_info(complaints)');
+        const colsList = (colInfo.length > 0 ? colInfo[0].values.map(r => r[1]) : []).join(', ');
+        database.run('PRAGMA foreign_keys = OFF;');
+        database.run(updatedSql.replace(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?["'`]?complaints["'`]?/i, 'CREATE TABLE complaints_v3'));
+        database.run(`INSERT INTO complaints_v3 (${colsList}) SELECT ${colsList} FROM complaints`);
+        database.run('DROP TABLE complaints');
+        database.run('ALTER TABLE complaints_v3 RENAME TO complaints');
+        database.run('PRAGMA foreign_keys = ON;');
+      }
+    }
+  } catch (_) {
+    try { database.run('PRAGMA foreign_keys = ON;'); } catch (__) { }
+  }
+
   const newCols = [
+    'complainant_email TEXT',
     'complainant_phone TEXT', 'complainant_country TEXT', 'complainant_region TEXT', 'complainant_woreda TEXT',
     'respondent_phone TEXT', 'respondent_email TEXT', 'respondent_country TEXT', 'respondent_region TEXT', 'respondent_woreda TEXT',
     'is_served INTEGER DEFAULT 0',
     'court_address TEXT NOT NULL DEFAULT ""',
     'court_fee_required INTEGER DEFAULT 0', 'court_fee_amount REAL', 'court_fee_paid INTEGER DEFAULT 0', 'court_fee_method TEXT', 'court_fee_receipt TEXT', 'respondent_fee_receipt TEXT',
+    'fee_verified INTEGER DEFAULT 0', 'fee_rejection_reason TEXT',
     'complainant_kebele TEXT', 'respondent_kebele TEXT',
     'complainant_language TEXT', 'respondent_language TEXT', 'clerk_language TEXT', 'judge_language TEXT',
     'complainant_national_id TEXT', 'respondent_national_id TEXT', 'formal_response TEXT',
@@ -393,6 +468,7 @@ function ensureSchema(database) {
     }
   } catch (_) { }
 
+  const statusListSql = ALLOWED_COMPLAINT_STATUSES.map(s => `'${s}'`).join(', ');
   database.run(`
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -415,15 +491,17 @@ function ensureSchema(database) {
       plaintiff_name TEXT, defendant_name TEXT, parties TEXT, hearing_date TEXT,
       description TEXT NOT NULL,
       priority TEXT CHECK(priority IN ('Low', 'Medium', 'High', 'Urgent')) NOT NULL,
-      status TEXT CHECK(status IN ('Pending', 'In Progress', 'Resolved', 'Rejected', 'Filed', 'Under Review', 'Scheduled', 'Judgment Awaited', 'Closed', 'Completed', 'Appeal Filed', 'Deleted')) DEFAULT 'Filed',
+      status TEXT CHECK(status IN (${statusListSql})) DEFAULT 'Pending Clerk Review',
       assignment_status TEXT CHECK(assignment_status IN ('Unassigned', 'Assigned to Judge', 'Assigned to Court')) DEFAULT 'Unassigned',
       assigned_judge TEXT, attachment_path TEXT, legal_representation TEXT,
+      complainant_email TEXT,
       complainant_phone TEXT, complainant_country TEXT, complainant_region TEXT, complainant_woreda TEXT, complainant_kebele TEXT, complainant_nid_number TEXT, complainant_age INTEGER,
       respondent_phone TEXT, respondent_email TEXT, respondent_country TEXT, respondent_region TEXT, respondent_woreda TEXT, respondent_kebele TEXT, respondent_nid_number TEXT,
       complainant_language TEXT, respondent_language TEXT, complainant_national_id TEXT, respondent_national_id TEXT,
       clerk_language TEXT, judge_language TEXT,
       court_fee_required INTEGER DEFAULT 0, court_fee_amount REAL DEFAULT 0, court_fee_paid INTEGER DEFAULT 0,
       court_fee_receipt TEXT, court_fee_method TEXT, respondent_fee_receipt TEXT,
+      fee_verified INTEGER DEFAULT 0, fee_rejection_reason TEXT,
       is_served INTEGER DEFAULT 0, formal_response TEXT, respondent_user_id INTEGER,
       respondent_attachment TEXT, respondent_attachment_name TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -588,8 +666,17 @@ function _normalizeFilterValue(val) {
 
 function _matchesComplaintRoleAccess(c, { userId, userEmail, role, assignedToMe, username }) {
   const upperRole = role ? String(role).toUpperCase().trim() : '';
-  if (['ADMIN', 'CLERK', 'JUDGE'].includes(upperRole)) {
-    if (upperRole === 'JUDGE' && assignedToMe && String(assignedToMe) === 'true' && username) {
+  const isUnverifiedPending = c.status === 'Pending Clerk Review' || c.status === 'Submitted';
+
+  // Admin & Registry Clerk: see all active cases (including Pending Clerk Review)
+  if (upperRole === 'ADMIN' || upperRole === 'CLERK') {
+    return true;
+  }
+
+  // Judge: sees verified/active cases only (Pending Clerk Review stays exclusively with Complainant & Clerk)
+  if (upperRole === 'JUDGE') {
+    if (isUnverifiedPending) return false;
+    if (assignedToMe && String(assignedToMe) === 'true' && username) {
       return (c.assigned_judge || '').toLowerCase() === String(username).toLowerCase();
     }
     return true;
@@ -598,7 +685,9 @@ function _matchesComplaintRoleAccess(c, { userId, userEmail, role, assignedToMe,
   const emailNorm = userEmail ? String(userEmail).trim().toLowerCase() : '';
   const idStr = userId !== undefined && userId !== null ? String(userId) : '';
 
+  // Respondent: only sees cases AFTER Registry Clerk approves & sends notice (never unverified Pending Clerk Review)
   if (upperRole === 'RESPONDENT') {
+    if (isUnverifiedPending) return false;
     const respIdMatch = Boolean(idStr && (
       String(c.respondent_user_id || '') === idStr ||
       String(c.respondentId || '') === idStr
@@ -608,7 +697,7 @@ function _matchesComplaintRoleAccess(c, { userId, userEmail, role, assignedToMe,
     return respIdMatch || respEmailMatch;
   }
 
-  // Citizen / Complainant: match userId OR complainantId OR legacy email fields
+  // Citizen / Complainant: sees their own complaints (including Pending Clerk Review)
   if (idStr || emailNorm) {
     const compIdMatch = Boolean(idStr && (
       String(c.user_id || '') === idStr ||
@@ -619,7 +708,9 @@ function _matchesComplaintRoleAccess(c, { userId, userEmail, role, assignedToMe,
     const compEmailMatch = Boolean(emailNorm && compEmail && compEmail === emailNorm);
     return compIdMatch || compEmailMatch;
   }
-  return true;
+  // Internal/unscoped server call (no role, userId, or email provided)
+  if (!upperRole && !idStr && !emailNorm) return true;
+  return false;
 }
 
 async function getAllComplaintsFromBlob(filters = {}) {
@@ -629,8 +720,24 @@ async function getAllComplaintsFromBlob(filters = {}) {
   const region = _normalizeFilterValue(filters.region);
   const search = filters.search ? String(filters.search).trim() : '';
 
+  // Lightweight projection: omits heavy multi-MB base64 columns for fast dashboard list rendering
   let query = `
-    SELECT c.*, COALESCE(u.username, 'Anonymous') AS complainant_name, u.email AS complainant_email
+    SELECT
+      c.id, c.user_id, c.title, c.category, c.court_name, c.court_address, c.court_jurisdiction,
+      c.case_number, c.plaintiff_name, c.defendant_name, c.parties, c.hearing_date,
+      c.description, c.priority, c.status, c.assignment_status, c.assigned_judge,
+      c.complainant_phone, c.complainant_country, c.complainant_region, c.complainant_woreda,
+      c.complainant_kebele, c.complainant_nid_number, c.complainant_age, c.complainant_language,
+      c.respondent_phone, c.respondent_email, c.respondent_country, c.respondent_region,
+      c.respondent_woreda, c.respondent_kebele, c.respondent_nid_number, c.respondent_language,
+      c.clerk_language, c.judge_language, c.court_fee_required, c.court_fee_amount,
+      c.court_fee_paid, c.court_fee_method, c.fee_verified, c.fee_rejection_reason,
+      c.is_served, c.formal_response, c.respondent_user_id, c.respondent_attachment_name,
+      c.created_at, c.updated_at,
+      COALESCE(u.username, 'Anonymous') AS complainant_name,
+      COALESCE(NULLIF(c.complainant_email, ''), u.email) AS complainant_email,
+      CASE WHEN c.court_fee_receipt IS NOT NULL AND c.court_fee_receipt != '' THEN 1 ELSE 0 END AS has_fee_receipt,
+      CASE WHEN c.attachment_path IS NOT NULL AND c.attachment_path != '' THEN 1 ELSE 0 END AS has_attachment
     FROM complaints c
     LEFT JOIN users u ON c.user_id = u.id
     WHERE c.status != 'Deleted'
@@ -652,7 +759,7 @@ async function getAllComplaintsFromBlob(filters = {}) {
 async function getComplaintFromBlob(complaintId) {
   if (!complaintId || !/^\d+$/.test(String(complaintId))) return null;
   const row = await get(
-    `SELECT c.*, COALESCE(u.username, 'Anonymous') AS complainant_name, u.email AS complainant_email
+    `SELECT c.*, COALESCE(u.username, 'Anonymous') AS complainant_name, COALESCE(NULLIF(c.complainant_email, ''), u.email) AS complainant_email
      FROM complaints c
      LEFT JOIN users u ON c.user_id = u.id
      WHERE c.id = ? AND c.status != 'Deleted'`,
@@ -703,7 +810,7 @@ async function getTelegramChatIdByPhone(phone) {
   return row ? row.chat_id : null;
 }
 
-// No-op persistence hooks retained for API compatibility with existing callers
+// No-op hooks retained for API compatibility
 async function incrementFiledCount() { }
 async function syncComplaintToBlob() { }
 async function deleteComplaintFromBlob() { }
@@ -726,11 +833,13 @@ function getBlobStatus() {
   return {
     provider: USE_POSTGRES ? 'neon-postgres' : 'sqlite-local',
     configured: USE_POSTGRES || !IS_VERCEL,
+    initialized: USE_POSTGRES ? Boolean(globalThis.__cmsDbInitialized) : Boolean(schemaInitialized),
     suspended: false
   };
 }
 
 async function initDatabase() {
+  if (USE_POSTGRES && globalThis.__cmsDbInitialized) return;
   pauseBackup = true;
   try {
     if (USE_POSTGRES) {
