@@ -66,8 +66,8 @@ router.get('/stats', requireRole(['ADMIN', 'CLERK', 'JUDGE']), async (req, res) 
             recentComplaints
         });
     } catch (err) {
-        if (err.code === 'BLOB_STORE_SUSPENDED') {
-            return res.status(503).json({ error: err.message, code: 'BLOB_STORE_SUSPENDED' });
+        if (err.code === 'DB_NOT_CONFIGURED') {
+            return res.status(503).json({ error: err.message, code: 'DB_NOT_CONFIGURED' });
         }
         console.error('Fetch admin stats error:', err);
         res.status(500).json({ error: 'Internal Server Error while aggregating system metrics.' });
@@ -184,50 +184,22 @@ router.patch('/users/:id/role', requireRole(['ADMIN']), async (req, res) => {
 // GET /api/admin/debug-blob  — Admin-only endpoint to diagnose Vercel Blob connectivity.
 // Hit this on the live Vercel URL to see the real blob error from inside the serverless runtime.
 router.get('/debug-blob', requireRole(['ADMIN']), async (req, res) => {
-    const token = process.env.BLOB_READ_WRITE_TOKEN;
-    if (!token) {
-        return res.status(500).json({
-            status: 'error',
-            message: 'BLOB_READ_WRITE_TOKEN is NOT set in this environment.',
-            hint: 'Go to Vercel project → Settings → Environment Variables and add a valid BLOB_READ_WRITE_TOKEN from your Blob store.',
-            complaints_count: 0
-        });
-    }
-
     try {
-        const { list: blobList } = require('@vercel/blob');
-        const { blobs } = await blobList({ prefix: 'cms_complaints.json', limit: 10 });
-        const blobInfo = blobs.find(b => b.pathname === 'cms_complaints.json') || null;
-
-        if (!blobInfo) {
-            // Blob doesn't exist yet — create it safely
-            await db.putBlobSafe('cms_complaints.json', []);
-            return res.json({
-                status: 'initialized',
-                message: 'cms_complaints.json did not exist. Created an empty one with safe access.',
-                complaints_count: 0
-            });
-        }
-
-        // Fetch and parse the blob using readBlobJson
-        const data = await db.readBlobJson(blobInfo.pathname || blobInfo.url);
-
+        const usersRow = await db.get('SELECT COUNT(*) AS cnt FROM users');
+        const comps = await db.all("SELECT id, title, status FROM complaints WHERE status != 'Deleted' ORDER BY id DESC LIMIT 5");
+        const countRow = await db.get("SELECT COUNT(*) AS cnt FROM complaints WHERE status != 'Deleted'");
         return res.json({
             status: 'ok',
-            blob_url: (blobInfo.url || blobInfo.downloadUrl)?.substring(0, 60) + '...',
-            blob_size_bytes: blobInfo.size,
-            fetch_status: data !== null ? 200 : 404,
-            complaints_count: Array.isArray(data) ? data.length : 'parse error',
-            sample: Array.isArray(data) ? data.slice(0, 2).map(c => ({ id: c.id, title: c.title, status: c.status })) : null
+            storage: db.getBlobStatus(),
+            users_count: Number(usersRow?.cnt || 0),
+            complaints_count: Number(countRow?.cnt || 0),
+            sample: comps
         });
     } catch (err) {
-        return res.status(500).json({
+        return res.status(err.code === 'DB_NOT_CONFIGURED' ? 503 : 500).json({
             status: 'error',
             message: err.message,
-            type: err.constructor?.name,
-            hint: err.message?.includes('BlobStoreNotFound')
-                ? 'Your BLOB_READ_WRITE_TOKEN points to a Blob store that no longer exists. Re-link the Blob store in the Vercel dashboard under Storage → Blob, and update the env variable.'
-                : 'Check Vercel logs for more details.'
+            type: err.constructor?.name
         });
     }
 });

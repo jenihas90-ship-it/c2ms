@@ -155,11 +155,23 @@ router.post('/register', async (req, res) => {
     } catch (err) {
         console.error('Registration error:', err);
         const msg = err && err.message ? err.message : '';
-        if (/UNIQUE constraint/i.test(msg)) {
+        if (err.code === '23505' || /UNIQUE constraint|duplicate key/i.test(msg)) {
+            if (/email/i.test(msg)) {
+                return res.status(400).json({ error: 'Email already exists.', fieldErrors: { email: 'Email already exists.' } });
+            }
+            if (/username/i.test(msg)) {
+                return res.status(400).json({ error: 'Username already exists.', fieldErrors: { username: 'Username already exists.' } });
+            }
             return res.status(400).json({ error: 'Username or email already exists.' });
         }
-        if (/CHECK constraint/i.test(msg)) {
+        if (err.code === '23514' || /CHECK constraint/i.test(msg)) {
             return res.status(400).json({ error: 'Invalid account details or role provided.' });
+        }
+        if (err.code === '22P02') {
+            return res.status(400).json({ error: 'Invalid numeric value provided.' });
+        }
+        if (err.code === 'DB_NOT_CONFIGURED') {
+            return res.status(503).json({ error: msg });
         }
         res.status(500).json({ error: 'Registration failed: ' + msg });
     }

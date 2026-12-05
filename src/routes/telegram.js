@@ -69,12 +69,18 @@ router.post('/webhook', async (req, res) => {
             const phone = normalizePhone(rawPhone);
 
             try {
-                await db.run('INSERT OR REPLACE INTO telegram_links (phone_number, chat_id) VALUES (?, ?)', [phone, String(chatId)]);
+                await db.run(
+                    'INSERT INTO telegram_links (phone_number, chat_id) VALUES (?, ?) ON CONFLICT (phone_number) DO UPDATE SET chat_id = EXCLUDED.chat_id',
+                    [phone, String(chatId)]
+                );
 
                 // Duplicate the link for local format (09...) to ensure it catches older legacy local phone entries
                 if (phone.startsWith('+251')) {
                     const localVariant = '0' + phone.substring(4);
-                    await db.run('INSERT OR REPLACE INTO telegram_links (phone_number, chat_id) VALUES (?, ?)', [localVariant, String(chatId)]);
+                    await db.run(
+                        'INSERT INTO telegram_links (phone_number, chat_id) VALUES (?, ?) ON CONFLICT (phone_number) DO UPDATE SET chat_id = EXCLUDED.chat_id',
+                        [localVariant, String(chatId)]
+                    );
                 }
 
                 // CRITICAL: Persist to shared Vercel Blob (cms_telegram_links.json) immediately
@@ -111,49 +117,19 @@ router.post('/webhook', async (req, res) => {
     res.sendStatus(200);
 });
 
-router.get('/test-blob', async (req, res) => {
+router.get(['/test-blob', '/test-db'], async (req, res) => {
     try {
-        const db = require('../db');
-        const { list, put } = require('@vercel/blob');
-        const out = {
-            hasBlobToken: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
-            listedCount: 0,
-            writeStatus: 'ok',
-            readStatus: 'ok'
-        };
-
-        try {
-            const { blobs } = await list({ prefix: 'cms_complaint_', limit: 100 });
-            out.listedCount = Array.isArray(blobs) ? blobs.length : 0;
-        } catch (e) {
-            out.listError = e.message;
-        }
-
-        try {
-            await put('cms_diag_probe.json', JSON.stringify({ ok: true, ts: Date.now() }), {
-                access: 'private',
-                addRandomSuffix: false,
-                allowOverwrite: true,
-                contentType: 'application/json'
-            });
-        } catch (e) {
-            out.writeStatus = 'error';
-            out.writeError = e.message;
-        }
-
-        try {
-            await db.readBlobJson('cms_stats.json');
-        } catch (e) {
-            out.readStatus = 'error';
-            out.readError = e.message;
-        }
-
-        const blobStatus = typeof db.getBlobStatus === 'function' ? db.getBlobStatus() : null;
-        if (blobStatus && blobStatus.suspended) out.blobStatus = blobStatus;
-
-        res.json(out);
+        const userRow = await db.get('SELECT COUNT(*) AS cnt FROM users');
+        const compRow = await db.get("SELECT COUNT(*) AS cnt FROM complaints WHERE status != 'Deleted'");
+        res.json({
+            ok: true,
+            status: db.getBlobStatus(),
+            usersCount: Number(userRow?.cnt || 0),
+            complaintsCount: Number(compRow?.cnt || 0)
+        });
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        const code = err.code === 'DB_NOT_CONFIGURED' ? 503 : 500;
+        res.status(code).json({ ok: false, error: err.message, code: err.code || 'DB_ERROR' });
     }
 });
 
@@ -190,36 +166,18 @@ router.get('/debug', async (req, res) => {
         const webhookInfoResponse = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
         const webhookInfo = await webhookInfoResponse.json();
 
-        // 2. Get all links from SQLite
-        let sqliteLinks = [];
+        let dbLinks = [];
         try {
-            const dbMod = await db.getDb();
-            const stmt = dbMod.prepare('SELECT phone_number, chat_id, linked_at FROM telegram_links ORDER BY linked_at DESC');
-            while (stmt.step()) {
-                const cols = stmt.getColumnNames();
-                const vals = stmt.get();
-                const row = {};
-                cols.forEach((c, i) => { row[c] = vals[i]; });
-                sqliteLinks.push(row);
-            }
-            stmt.free();
+            dbLinks = await db.all('SELECT phone_number, chat_id, linked_at FROM telegram_links ORDER BY linked_at DESC');
         } catch (e) {
-            sqliteLinks = [{ error: e.message }];
-        }
-
-        let blobLinks = {};
-        try {
-            blobLinks = (await db.readBlobJson('cms_telegram_links.json')) || { note: 'cms_telegram_links.json blob does not exist yet' };
-        } catch (e) {
-            blobLinks = { error: e.message };
+            dbLinks = [{ error: e.message }];
         }
 
         res.json({
             telegramWebhook: webhookInfo,
-            sqliteLinks,
-            blobLinks,
+            telegramLinks: dbLinks,
+            storage: db.getBlobStatus(),
             tokenConfigured: !!process.env.TELEGRAM_BOT_TOKEN,
-            blobTokenConfigured: !!process.env.BLOB_READ_WRITE_TOKEN,
             expectedWebhookUrl: req.headers.host ? `https://${req.headers.host}/api/telegram/webhook` : '(unknown host)'
         });
     } catch (err) {
@@ -297,11 +255,16 @@ router.post('/admin-link', async (req, res) => {
 
         const phone = normalizePhone(rawPhone);
 
-        // Insert into SQLite
-        await db.run('INSERT OR REPLACE INTO telegram_links (phone_number, chat_id) VALUES (?, ?)', [phone, String(chatId)]);
+        await db.run(
+            'INSERT INTO telegram_links (phone_number, chat_id) VALUES (?, ?) ON CONFLICT (phone_number) DO UPDATE SET chat_id = EXCLUDED.chat_id',
+            [phone, String(chatId)]
+        );
         if (phone.startsWith('+251')) {
             const localVariant = '0' + phone.substring(4);
-            await db.run('INSERT OR REPLACE INTO telegram_links (phone_number, chat_id) VALUES (?, ?)', [localVariant, String(chatId)]);
+            await db.run(
+                'INSERT INTO telegram_links (phone_number, chat_id) VALUES (?, ?) ON CONFLICT (phone_number) DO UPDATE SET chat_id = EXCLUDED.chat_id',
+                [localVariant, String(chatId)]
+            );
         }
 
         // Persist to blob so all workers see it

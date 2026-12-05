@@ -242,8 +242,8 @@ router.get('/stats', requireLogin, async (req, res) => {
             resolved
         });
     } catch (err) {
-        if (err.code === 'BLOB_STORE_SUSPENDED') {
-            return res.status(503).json({ error: err.message, code: 'BLOB_STORE_SUSPENDED' });
+        if (err.code === 'DB_NOT_CONFIGURED') {
+            return res.status(503).json({ error: err.message, code: 'DB_NOT_CONFIGURED' });
         }
         console.error('Fetch complaint stats error:', err);
         res.status(500).json({ error: 'Internal Server Error while fetching stats.' });
@@ -272,8 +272,8 @@ router.get('/', requireLogin, async (req, res) => {
         });
         res.json(list);
     } catch (err) {
-        if (err.code === 'BLOB_STORE_SUSPENDED') {
-            return res.status(503).json({ error: err.message, code: 'BLOB_STORE_SUSPENDED' });
+        if (err.code === 'DB_NOT_CONFIGURED') {
+            return res.status(503).json({ error: err.message, code: 'DB_NOT_CONFIGURED' });
         }
         console.error('Fetch complaints error:', err.message || err);
         res.status(500).json({ error: 'Unable to load complaints right now: ' + (err.message || 'Server error') });
@@ -283,6 +283,9 @@ router.get('/', requireLogin, async (req, res) => {
 // Get Complaint Details (with remarks timeline)
 router.get('/:id', requireLogin, async (req, res) => {
     const complaintId = req.params.id;
+    if (!/^\d+$/.test(String(complaintId))) {
+        return res.status(404).json({ error: 'Complaint not found.' });
+    }
     const userId = req.session.userId;
     const role = req.session.role;
 
