@@ -5,6 +5,10 @@ let chatPollInterval = null;
 window.addEventListener('DOMContentLoaded', async () => {
     currentUser = await checkAuthSession(false);
     if (!currentUser) return;
+    if ((currentUser.role || '').toUpperCase() === 'RESPONDENT') {
+        window.location.replace('/respondent.html');
+        return;
+    }
 
     await loadChatTickets();
     document.getElementById('chat-form').addEventListener('submit', handleChatSubmit);

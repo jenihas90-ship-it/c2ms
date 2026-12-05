@@ -724,7 +724,10 @@
             <span class="nav-icon">📁</span> My Cases
         </button>
         <button class="nav-item" id="nav-notifications" onclick="showPage('notifications')">
-            <span class="nav-icon">🔔</span> Notifications
+            <span class="nav-icon">🔔</span> Notifications <span id="resp-unread-badge" style="margin-left:auto;background:#ef4444;color:#fff;font-size:0.7rem;padding:1px 7px;border-radius:10px;display:none;font-weight:700;">0</span>
+        </button>
+        <button class="nav-item" id="nav-profile" onclick="showPage('profile')">
+            <span class="nav-icon">👤</span> My Profile
         </button>
 
         <div class="sidebar-bottom">
@@ -800,14 +803,51 @@
         <div class="page" id="page-notifications">
             <div class="page-header">
                 <div>
-                    <div class="page-title">🔔 SMS Notifications</div>
-                    <div class="page-subtitle">Court notices sent to you by the judicial system</div>
+                    <div class="page-title">🔔 Court &amp; Judge Notifications</div>
+                    <div class="page-subtitle">Updates, hearing dates, and notices sent to you by the court</div>
                 </div>
             </div>
             <div class="section-card">
                 <div id="notifications-list">
                     <div class="skeleton" style="height:60px"></div>
                 </div>
+            </div>
+        </div>
+
+        <!-- ═══ My Profile Page ═══ -->
+        <div class="page" id="page-profile">
+            <div class="page-header">
+                <div>
+                    <div class="page-title">👤 My Profile</div>
+                    <div class="page-subtitle">Manage your verified respondent contact details</div>
+                </div>
+            </div>
+            <div class="section-card" style="max-width:560px;">
+                <form id="resp-profile-form" onsubmit="handleRespProfileUpdate(event)" novalidate>
+                    <div style="margin-bottom:0.9rem;">
+                        <label class="field-label">Full Name (Letters &amp; Spaces Only)</label>
+                        <input type="text" id="rp-full-name" class="chat-input" style="width:100%;" required data-validate="person-name" data-label="Full Name" placeholder="e.g. John Doe">
+                    </div>
+                    <div style="margin-bottom:0.9rem;">
+                        <label class="field-label">Email Address</label>
+                        <input type="email" id="rp-email" class="chat-input" style="width:100%;" required data-validate="email" data-label="Email" placeholder="name@example.com">
+                    </div>
+                    <div style="margin-bottom:0.9rem;">
+                        <label class="field-label">Ethiopian Phone Number (10 digits: 09... or 07...)</label>
+                        <input type="tel" id="rp-phone" class="chat-input" style="width:100%;" required data-validate="eth-phone" data-label="Ethiopian Phone" maxlength="10" placeholder="0911223344">
+                    </div>
+                    <div style="display:grid; grid-template-columns:1.5fr 1fr; gap:0.75rem; margin-bottom:1.1rem;">
+                        <div>
+                            <label class="field-label">National ID # (Digits Only)</label>
+                            <input type="text" id="rp-nid" class="chat-input" style="width:100%;" data-validate="numeric" data-label="National ID Number" maxlength="20" placeholder="Digits only">
+                        </div>
+                        <div>
+                            <label class="field-label">Age (18+)</label>
+                            <input type="text" id="rp-age" class="chat-input" style="width:100%;" data-validate="numeric" data-min="18" data-max="120" data-label="Age" maxlength="3" placeholder="e.g. 34">
+                        </div>
+                    </div>
+                    <button type="submit" id="rp-save-btn" class="send-btn" style="width:100%;">💾 Save Profile Changes</button>
+                </form>
             </div>
         </div>
 
@@ -897,7 +937,7 @@
                     cross-claim against the complainant for this case.</div>
 
                 <div class="field-label">Title</div>
-                <input type="text" id="cc-title" class="chat-input" style="width:100%; margin-bottom:1rem;">
+                <input type="text" id="cc-title" class="chat-input" style="width:100%; margin-bottom:1rem;" required>
 
                 <div class="field-label">Category</div>
                 <select id="cc-category" class="chat-input" style="width:100%; margin-bottom:1rem; cursor:pointer;">
@@ -924,7 +964,8 @@
 
             <!-- Formal Response Wizard -->
             <div class="panel-section">
-                <div class="panel-section-title">⚖️ Case Discussion &amp; Formal Response</div>
+                <div class="panel-section-title">⚖️ Official Response to Assigned Judge &amp; Discussion</div>
+                <div id="resp-case-locked-banner" style="display:none; background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:0.75rem 1rem; border-radius:8px; margin-bottom:0.85rem; font-size:0.83rem; font-weight:600;">🔒 This case is closed/resolved. Response submission is disabled.</div>
 
                 <!-- Existing remarks / chat thread -->
                 <div class="chat-messages" id="panel-chat-messages" style="margin-bottom:1rem;"></div>
@@ -956,10 +997,17 @@
                         <div style="font-size:0.75rem; color:var(--text-muted); margin-top:0.3rem;">Upload a clear image
                             or PDF of your National ID / Passport to verify your identity.</div>
                     </div>
+                    <div style="margin-bottom:0.75rem; padding:0.75rem; background:rgba(99,102,241,0.06); border:1px solid rgba(99,102,241,0.2); border-radius:8px;">
+                        <label style="font-size:0.82rem; font-weight:700; display:block; margin-bottom:0.4rem;">📎 Attach Response Document / Evidence (Optional)</label>
+                        <input type="file" id="resp-response-attachment" accept=".pdf,.jpeg,.jpg,.png,.webp,.doc,.docx,.txt"
+                            onchange="document.getElementById('resp-att-filename').textContent = this.files.length > 0 ? 'Attached: ' + this.files[0].name : '';"
+                            style="width:100%; padding:0.4rem; background:var(--surface2, #f8fafc); border:1px solid var(--border); border-radius:6px; font-size:0.82rem; color:var(--text-main);">
+                        <div id="resp-att-filename" style="font-size:0.82rem; color:var(--primary); font-weight:600; margin-top:0.35rem;"></div>
+                    </div>
                     <div class="chat-input-row">
-                        <textarea class="chat-input" id="panel-chat-input" rows="2"
-                            placeholder="Type your message to the court or complainant…"></textarea>
-                        <button class="send-btn" id="panel-send-btn" onclick="submitResponse()">Send</button>
+                        <textarea class="chat-input" id="panel-chat-input" rows="3"
+                            placeholder="Write your official response directly to the assigned judge…"></textarea>
+                        <button class="send-btn" id="panel-send-btn" onclick="submitResponse()">Submit Response</button>
                     </div>
                 </div>
 
@@ -1268,24 +1316,31 @@
                 ">🔐 Sign In to Respondent Portal</button>
             </form>
 
+            <div id="resp-auth-error" style="display:none; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; padding:0.65rem 0.9rem; border-radius:10px; font-size:0.82rem; font-weight:600; margin-bottom:1rem;"></div>
+
             <!-- Register Form (hidden initially) -->
-            <form id="resp-register-form" onsubmit="handleRespRegister(event)" style="display: none;">
-                <div style="margin-bottom: 0.85rem;">
-                    <label
-                        style="display: block; font-size: 0.78rem; font-weight: 600; color: #475569; margin-bottom: 0.3rem;">Username</label>
-                    <input type="text" id="resp-reg-username" required placeholder="Choose a username" style="
-                        width: 100%; padding: 0.65rem 0.9rem; border-radius: 10px; border: 1px solid #cbd5e1;
-                        font-size: 0.88rem; outline: none; background: #f8fafc; color: #0f172a;
-                    ">
+            <form id="resp-register-form" onsubmit="handleRespRegister(event)" style="display: none;" novalidate>
+                <div style="margin-bottom: 0.75rem;">
+                    <label style="display: block; font-size: 0.78rem; font-weight: 600; color: #475569; margin-bottom: 0.3rem;">Full Name (Letters &amp; Spaces Only)</label>
+                    <input type="text" id="resp-reg-full-name" required data-validate="person-name" data-label="Full Name" placeholder="e.g. Dawit Bekele" style="width: 100%; padding: 0.65rem 0.9rem; border-radius: 10px; border: 1px solid #cbd5e1; font-size: 0.88rem; outline: none; background: #f8fafc; color: #0f172a;">
                 </div>
-                <div style="margin-bottom: 0.85rem;">
-                    <label
-                        style="display: block; font-size: 0.78rem; font-weight: 600; color: #475569; margin-bottom: 0.3rem;">Email
-                        Address</label>
-                    <input type="email" id="resp-reg-email" required placeholder="name@example.com" style="
-                        width: 100%; padding: 0.65rem 0.9rem; border-radius: 10px; border: 1px solid #cbd5e1;
-                        font-size: 0.88rem; outline: none; background: #f8fafc; color: #0f172a;
-                    ">
+                <div style="margin-bottom: 0.75rem;">
+                    <label style="display: block; font-size: 0.78rem; font-weight: 600; color: #475569; margin-bottom: 0.3rem;">Username</label>
+                    <input type="text" id="resp-reg-username" required placeholder="Choose a username" style="width: 100%; padding: 0.65rem 0.9rem; border-radius: 10px; border: 1px solid #cbd5e1; font-size: 0.88rem; outline: none; background: #f8fafc; color: #0f172a;">
+                </div>
+                <div style="margin-bottom: 0.75rem;">
+                    <label style="display: block; font-size: 0.78rem; font-weight: 600; color: #475569; margin-bottom: 0.3rem;">Email Address</label>
+                    <input type="email" id="resp-reg-email" required data-validate="email" data-label="Email" placeholder="name@example.com" style="width: 100%; padding: 0.65rem 0.9rem; border-radius: 10px; border: 1px solid #cbd5e1; font-size: 0.88rem; outline: none; background: #f8fafc; color: #0f172a;">
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.5rem; margin-bottom:0.75rem;">
+                    <div>
+                        <label style="display: block; font-size: 0.76rem; font-weight: 600; color: #475569; margin-bottom: 0.3rem;">Phone (09/07 · 10 digits)</label>
+                        <input type="tel" id="resp-reg-phone" required data-validate="eth-phone" data-label="Ethiopian Phone" maxlength="10" placeholder="0911223344" style="width: 100%; padding: 0.65rem 0.8rem; border-radius: 10px; border: 1px solid #cbd5e1; font-size: 0.85rem; outline: none; background: #f8fafc; color: #0f172a;">
+                    </div>
+                    <div>
+                        <label style="display: block; font-size: 0.76rem; font-weight: 600; color: #475569; margin-bottom: 0.3rem;">National ID #</label>
+                        <input type="text" id="resp-reg-nid" data-validate="numeric" data-label="National ID Number" maxlength="20" placeholder="Digits only" style="width: 100%; padding: 0.65rem 0.8rem; border-radius: 10px; border: 1px solid #cbd5e1; font-size: 0.85rem; outline: none; background: #f8fafc; color: #0f172a;">
+                    </div>
                 </div>
                 <div style="margin-bottom: 1rem;">
                     <label
@@ -1315,6 +1370,9 @@
                     padding: 0.4rem 0.8rem; font-size: 0.78rem; font-weight: 600; color: #334155;
                     cursor: pointer; width: 100%; transition: background 0.15s;
                 ">💡 Quick Demo: Autofill Default Respondent (`respondent` / `resp123`)</button>
+                <div style="margin-top:0.75rem; font-size:0.76rem; color:#64748b;">
+                    Complainant, Judge, Clerk, or Admin? <a href="/?login=true" style="color:#4f46e5; font-weight:600; text-decoration:none;">Use Main Portal →</a>
+                </div>
             </div>
         </div>
     </div>
@@ -1322,6 +1380,7 @@
 
     <!-- Scripts -->
     <script src="/js/utils.js?v=4"></script>
+    <script src="/js/validators.js?v=1"></script>
     <script>
         // ── Global Portal State ──
         let isLoading = false;
@@ -1494,8 +1553,18 @@
             showToast('Prefilled default respondent credentials!');
         }
 
+        function showRespAuthError(msg) {
+            const box = document.getElementById('resp-auth-error');
+            if (box) {
+                box.textContent = msg;
+                box.style.display = msg ? 'block' : 'none';
+            }
+            if (msg) showToast(msg, true);
+        }
+
         async function handleRespLogin(e) {
             e.preventDefault();
+            showRespAuthError('');
             const loginIdentifier = document.getElementById('resp-login-id').value.trim();
             const password = document.getElementById('resp-login-pass').value;
             const btn = document.getElementById('resp-login-btn');
@@ -1504,7 +1573,7 @@
             try {
                 const res = await apiRequest('/api/auth/login', {
                     method: 'POST',
-                    body: JSON.stringify({ loginIdentifier, password })
+                    body: JSON.stringify({ loginIdentifier, password, portal: 'respondent' })
                 });
 
                 showToast('Sign in successful!');
@@ -1513,10 +1582,10 @@
                     document.getElementById('resp-auth-overlay').style.display = 'none';
                     initPortal();
                 } else {
-                    window.location.href = res.redirectUrl || '/dashboard.html';
+                    showRespAuthError('Only Respondent accounts can sign in here.');
                 }
             } catch (err) {
-                showToast(err.message || 'Invalid username/email or password.', true);
+                showRespAuthError(err.message || 'Invalid username/email or password.');
             } finally {
                 btn.disabled = false;
             }
@@ -1537,13 +1606,25 @@
 
         async function handleRespRegister(e) {
             e.preventDefault();
+            showRespAuthError('');
+            if (window.StrictValidator) {
+                const check = window.StrictValidator.validateContainer('#resp-register-form');
+                if (!check.isValid) {
+                    if (check.firstInvalid) check.firstInvalid.focus();
+                    showRespAuthError(check.error || 'Please fix the highlighted fields.');
+                    return;
+                }
+            }
+            const full_name = document.getElementById('resp-reg-full-name')?.value?.trim() || '';
             const username = document.getElementById('resp-reg-username').value.trim();
             const email = document.getElementById('resp-reg-email').value.trim();
+            const phone = document.getElementById('resp-reg-phone')?.value?.trim() || '';
+            const national_id_number = document.getElementById('resp-reg-nid')?.value?.trim() || '';
             const password = document.getElementById('resp-reg-password').value;
             const btn = document.getElementById('resp-reg-btn');
 
             if (!password || password.length < 8 || !/[a-z]/.test(password) || !/[^A-Za-z0-9\s]/.test(password)) {
-                showToast('Password must be at least 8 characters and include at least 1 lowercase letter and 1 special character.', true);
+                showRespAuthError('Password must be at least 8 characters and include at least 1 lowercase letter and 1 special character.');
                 return;
             }
 
@@ -1551,24 +1632,30 @@
             try {
                 const res = await apiRequest('/api/auth/register', {
                     method: 'POST',
-                    body: JSON.stringify({ username, email, password, role: 'RESPONDENT' })
+                    body: JSON.stringify({ username, email, password, role: 'RESPONDENT', full_name, phone, national_id_number, portal: 'respondent' })
                 });
 
                 showToast('Account registered successfully!');
-                currentUser = { id: res.userId, username, role: 'RESPONDENT' };
+                currentUser = { id: res.userId, username, email, role: 'RESPONDENT', full_name, phone, national_id_number };
                 document.getElementById('resp-auth-overlay').style.display = 'none';
                 initPortal();
             } catch (err) {
-                showToast(err.message || 'Registration failed.', true);
+                showRespAuthError(err.message || 'Registration failed.');
             } finally {
                 btn.disabled = false;
             }
         }
 
-        function initPortal() {
+        async function initPortal() {
             if (!currentUser) return;
             updateProfileUI(currentUser);
-            loadCases();
+            await loadCases();
+            await updateUnreadBadge();
+            const params = new URLSearchParams(window.location.search);
+            const deepCaseId = params.get('caseId');
+            if (deepCaseId) {
+                openCase(Number(deepCaseId));
+            }
         }
 
         // ── 1. Strict Try/Catch/Finally Initial Data Fetching ──
@@ -1590,11 +1677,13 @@
                 }
 
                 if (!authData || !authData.loggedIn || !authData.user) {
-                    handleAuthExpired();
+                    document.getElementById('resp-auth-overlay').style.display = 'flex';
+                    updateProfileUI({ username: 'Sign In' });
                     return;
                 }
 
-                if (authData.user.role !== 'RESPONDENT') {
+                if ((authData.user.role || '').toUpperCase() !== 'RESPONDENT') {
+                    showToast('Access Denied: Non-respondent users must use the main dashboard.', true);
                     window.location.replace('/dashboard.html');
                     return;
                 }
@@ -1602,8 +1691,8 @@
                 currentUser = authData.user;
                 updateProfileUI(currentUser);
 
-                // 2. Fetch Cases Data
-                await loadCases(false);
+                // 2. Fetch Cases Data & Deep link
+                await initPortal();
 
             } catch (err) {
                 console.error('Initial portal load failed:', err);
@@ -1636,6 +1725,7 @@
             document.getElementById('nav-' + name).classList.add('active');
 
             if (name === 'notifications') renderNotifications();
+            if (name === 'profile') loadRespProfile();
         }
 
         // Global polling for real-time updates without refreshing
@@ -1780,6 +1870,9 @@
                     smsList.innerHTML = '<div style="color:var(--text-muted);font-size:.85rem">No SMS notices for this case.</div>';
                 }
 
+                // Enforce Closed / Resolved / Completed / Rejected lock on response UI
+                applyResponseLockState(c.status);
+
                 // Chat remarks
                 renderChat(remarks);
 
@@ -1814,6 +1907,7 @@
             `).join('');
                     }
 
+                    applyResponseLockState(c.status);
                     // Re-render chat
                     renderChat(remarks);
 
@@ -1861,30 +1955,55 @@
             setTimeout(() => { container.scrollTop = container.scrollHeight; }, 50);
         }
 
+        function applyResponseLockState(status) {
+            const locked = ['Resolved', 'Closed', 'Completed', 'Rejected'].includes(status);
+            const banner = document.getElementById('resp-case-locked-banner');
+            if (banner) {
+                banner.style.display = locked ? 'block' : 'none';
+                banner.textContent = `🔒 This case is marked as "${status}". Response submission is disabled.`;
+            }
+            ['panel-chat-input', 'panel-send-btn', 'resp-national-id', 'resp-response-attachment', 'tab-quick', 'tab-formal', 'fr-submit-btn'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.disabled = locked;
+            });
+            const ccBtn = document.querySelector('#panel-counter-claim-btn-section button');
+            if (ccBtn) ccBtn.disabled = locked;
+        }
+
         async function submitResponse() {
             if (!currentCaseId) return;
             const input = document.getElementById('panel-chat-input');
             const msg = input.value.trim();
-            if (!msg) return;
+            if (!msg) {
+                showToast('Please write your response before submitting.', true);
+                return;
+            }
             const btn = document.getElementById('panel-send-btn');
             btn.disabled = true;
 
             try {
                 const nationalIdInput = document.getElementById('resp-national-id');
+                const respAttInput = document.getElementById('resp-response-attachment');
                 const formData = new FormData();
                 formData.append('remark', msg);
                 if (nationalIdInput && nationalIdInput.files && nationalIdInput.files.length > 0) {
                     formData.append('national_id', nationalIdInput.files[0]);
+                }
+                if (respAttInput && respAttInput.files && respAttInput.files.length > 0) {
+                    formData.append('response_attachment', respAttInput.files[0]);
                 }
                 await apiRequest(`/api/respondent/case/${currentCaseId}/respond`, {
                     method: 'POST',
                     body: formData
                 });
                 input.value = '';
+                if (respAttInput) respAttInput.value = '';
+                const fnEl = document.getElementById('resp-att-filename');
+                if (fnEl) fnEl.textContent = '';
                 // Refresh remarks
                 const data = await apiRequest(`/api/respondent/case/${currentCaseId}`);
                 renderChat(data.remarks);
-                showToast('Response submitted');
+                showToast('Official response submitted to assigned judge!');
             } catch (err) {
                 showToast(err.message || 'Failed to submit response', true);
             } finally {
@@ -1935,8 +2054,8 @@
                 formData.append('category', category);
                 formData.append('court_name', c.court_name || 'N/A');
                 formData.append('court_address', c.court_address || 'N/A');
-                formData.append('case_number', 'Linked to #' + currentCaseId);
-                formData.append('complainant_name', currentUser.username);
+                formData.append('case_number', String(currentCaseId));
+                formData.append('complainant_name', currentUser.full_name || 'Respondent Party');
                 formData.append('respondent_name', c.complainant_username || c.complainant_email || 'Original Complainant');
                 formData.append('description', "CROSS-CLAIM AGAINST CASE #" + currentCaseId + ": \\n\\n" + desc);
 
@@ -1965,14 +2084,28 @@
 
             try {
                 const data = await apiRequest('/api/respondent/notifications');
-                const { notifications: smsLogs = [], servedNotices = [] } = data;
+                const { notifications: smsLogs = [], servedNotices = [], inAppNotifications = [] } = data;
 
-                if (smsLogs.length === 0 && servedNotices.length === 0) {
+                if (smsLogs.length === 0 && servedNotices.length === 0 && inAppNotifications.length === 0) {
                     container.innerHTML = '<div class="empty-state"><div class="big-icon">🔔</div>No notifications yet. You will be notified when a case is served to you.</div>';
                     return;
                 }
 
                 let html = '';
+
+                if (inAppNotifications.length > 0) {
+                    html += '<div style="font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted);padding:.25rem 0 .75rem;border-bottom:1px solid var(--border);margin-bottom:.75rem;">⚖️ Judicial &amp; In-App Updates</div>';
+                    html += inAppNotifications.map(n => `
+                        <div class="sms-notice" style="margin-bottom:.75rem; border-left: 4px solid ${n.is_read ? '#cbd5e1' : '#6366f1'};">
+                            <div class="sms-notice-head" style="display:flex; justify-content:space-between;">
+                                <span>${n.is_read ? '📩' : '🔵'} Court Update — ${formatDate(n.created_at)}</span>
+                                ${!n.is_read ? '<span style="font-size:0.7rem;background:#6366f1;color:#fff;padding:1px 6px;border-radius:10px;">NEW</span>' : ''}
+                            </div>
+                            <div>${escapeHTML(n.message)}</div>
+                            ${n.complaint_id ? `<div style="margin-top:.4rem"><button onclick="markRespNotifRead(${n.id}, ${n.complaint_id})" style="font-size:.78rem;background:var(--primary);color:#fff;border:none;border-radius:6px;padding:.3rem .75rem;cursor:pointer;">Open Case →</button></div>` : ''}
+                        </div>
+                    `).join('');
+                }
 
                 // Case served alerts
                 if (servedNotices.length > 0) {
@@ -2264,6 +2397,10 @@ ${closing ? '\nClosing: ' + closing : ''}`;
                 if (nationalIdInput && nationalIdInput.files && nationalIdInput.files.length > 0) {
                     formData.append('national_id', nationalIdInput.files[0]);
                 }
+                const respAttInput = document.getElementById('resp-response-attachment');
+                if (respAttInput && respAttInput.files && respAttInput.files.length > 0) {
+                    formData.append('response_attachment', respAttInput.files[0]);
+                }
 
                 const feeReceiptInput = document.getElementById('resp-fee-receipt-file');
                 if (feeReceiptInput && feeReceiptInput.files && feeReceiptInput.files.length > 0) {
@@ -2336,6 +2473,76 @@ ${closing ? '\nClosing: ' + closing : ''}`;
             }
         });
     </script>
+
+<script>
+async function updateUnreadBadge() {
+    try {
+        const data = await apiRequest('/api/respondent/notifications');
+        const unread = (data.inAppNotifications || []).filter(n => !n.is_read).length;
+        const badge = document.getElementById('resp-unread-badge');
+        if (badge) {
+            badge.textContent = unread;
+            badge.style.display = unread > 0 ? 'inline-block' : 'none';
+        }
+    } catch (_) { }
+}
+
+async function markRespNotifRead(notifId, complaintId) {
+    try {
+        await apiRequest('/api/notifications/' + notifId + '/read', { method: 'PATCH' });
+        updateUnreadBadge();
+    } catch (_) { }
+    if (complaintId) {
+        showPage('cases');
+        openCase(complaintId);
+    }
+}
+
+async function loadRespProfile() {
+    try {
+        const p = await apiRequest('/api/respondent/profile');
+        document.getElementById('rp-full-name').value = p.full_name || '';
+        document.getElementById('rp-email').value = p.email || '';
+        document.getElementById('rp-phone').value = p.phone || '';
+        document.getElementById('rp-nid').value = p.national_id_number || '';
+        document.getElementById('rp-age').value = p.age ? String(p.age) : '';
+    } catch (e) {
+        showToast('Failed to load profile.', true);
+    }
+}
+
+async function handleRespProfileUpdate(e) {
+    e.preventDefault();
+    if (window.StrictValidator) {
+        const check = window.StrictValidator.validateContainer('#resp-profile-form');
+        if (!check.isValid) {
+            if (check.firstInvalid) check.firstInvalid.focus();
+            showToast(check.error || 'Please fix the highlighted profile errors.', true);
+            return;
+        }
+    }
+    const btn = document.getElementById('rp-save-btn');
+    btn.disabled = true;
+    try {
+        const res = await apiRequest('/api/respondent/profile', {
+            method: 'PUT',
+            body: JSON.stringify({
+                full_name: document.getElementById('rp-full-name').value.trim(),
+                email: document.getElementById('rp-email').value.trim(),
+                phone: document.getElementById('rp-phone').value.trim(),
+                national_id_number: document.getElementById('rp-nid').value.trim(),
+                age: document.getElementById('rp-age').value.trim()
+            })
+        });
+        if (res.user) currentUser = { ...currentUser, ...res.user };
+        showToast(res.message || 'Profile saved successfully!');
+    } catch (err) {
+        showToast(err.message || 'Failed to update profile.', true);
+    } finally {
+        btn.disabled = false;
+    }
+}
+</script>
 </body>
 
 </html>

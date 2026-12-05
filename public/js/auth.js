@@ -59,15 +59,21 @@ async function handleLogin(event) {
 
         const response = await apiRequest('/api/auth/login', {
             method: 'POST',
-            body: JSON.stringify({ loginIdentifier, password })
+            body: JSON.stringify({ loginIdentifier, password, portal: 'main' })
         });
 
         showAuthFeedback('Logged in successfully! Redirecting...', false);
         setTimeout(() => {
             window.location.href = response.redirectUrl || '/dashboard.html';
-        }, 1200);
+        }, 1000);
     } catch (error) {
-        showAuthFeedback(error.message || 'Login failed. Please try again.', true);
+        const msg = error.message || 'Login failed. Please try again.';
+        showAuthFeedback(msg, true);
+        if (error.status === 403 && msg.toLowerCase().includes('respondent portal')) {
+            setTimeout(() => {
+                window.location.href = '/respondent.html';
+            }, 2200);
+        }
     } finally {
         submitBtn.disabled = false;
         submitBtn.classList.remove('loading');
@@ -110,8 +116,20 @@ function updateRegPasswordChecklist(password) {
 async function handleRegister(event) {
     event.preventDefault();
 
-    const username = document.getElementById('reg-username').value;
-    const email = document.getElementById('reg-email').value;
+    if (window.StrictValidator) {
+        const check = window.StrictValidator.validateContainer('#register-form');
+        if (!check.isValid) {
+            if (check.firstInvalid) check.firstInvalid.focus();
+            showAuthFeedback(check.error || 'Please correct the highlighted fields.', true);
+            return;
+        }
+    }
+
+    const full_name = document.getElementById('reg-full-name')?.value?.trim() || '';
+    const username = document.getElementById('reg-username').value.trim();
+    const email = document.getElementById('reg-email').value.trim();
+    const phone = document.getElementById('reg-phone')?.value?.trim() || '';
+    const national_id_number = document.getElementById('reg-nid')?.value?.trim() || '';
     const password = document.getElementById('reg-password').value;
     const role = document.getElementById('reg-role').value;
     const submitBtn = event.target.querySelector('button[type="submit"]');
@@ -128,7 +146,16 @@ async function handleRegister(event) {
 
         const response = await apiRequest('/api/auth/register', {
             method: 'POST',
-            body: JSON.stringify({ username, email, password, role })
+            body: JSON.stringify({
+                username,
+                email,
+                password,
+                role,
+                full_name,
+                phone,
+                national_id_number,
+                portal: 'main'
+            })
         });
 
         showAuthFeedback('Registration successful! Redirecting…', false);
@@ -136,7 +163,7 @@ async function handleRegister(event) {
         // Auto-login: server has already set the session, redirect directly
         setTimeout(() => {
             window.location.href = response.redirectUrl || '/dashboard.html';
-        }, 1200);
+        }, 1000);
 
     } catch (error) {
         showAuthFeedback(error.message || 'Registration failed. Try again.', true);

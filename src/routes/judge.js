@@ -4,6 +4,7 @@ const db = require('../db');
 const requireRole = require('../middleware/roleCheck');
 const notifications = require('../notifications');
 const sms = require('../sms');
+const validators = require('../validators');
 
 // GET /api/judge/calendar
 router.get('/calendar', requireRole(['JUDGE']), async (req, res) => {
@@ -67,18 +68,40 @@ router.post('/adjudicate', requireRole(['JUDGE']), async (req, res) => {
         return res.status(400).json({ error: 'Missing required fields' });
     }
 
+    if (compensation_amount !== undefined && compensation_amount !== null && String(compensation_amount).trim() !== '') {
+        const amtCheck = validators.validateNumericOnly(compensation_amount, { required: false, fieldName: 'Compensation amount', min: 0 });
+        if (!amtCheck.valid) {
+            return res.status(400).json({ error: amtCheck.error });
+        }
+    }
+
     try {
+        const complaint = await db.get('SELECT * FROM complaints WHERE id = ?', [complaint_id]);
+        if (!complaint) {
+            return res.status(404).json({ error: 'Case not found.' });
+        }
+        if (['Closed', 'Completed'].includes(complaint.status)) {
+            return res.status(403).json({ error: `Case is already "${complaint.status}". Further edits and orders are locked.` });
+        }
+
         const judgeName = req.session.username;
         const orderDate = new Date().toISOString().split('T')[0];
+        const safeOrderType = order_type === 'Interim Order' ? 'Interim' : order_type;
+        const compAmountNum = (compensation_amount !== undefined && String(compensation_amount).trim() !== '') ? Number(compensation_amount) : 0;
 
-        await db.run(
+        const orderRes = await db.run(
             `INSERT INTO case_orders (complaint_id, order_date, order_type, judge_name, order_details, compensation_amount) 
              VALUES (?, ?, ?, ?, ?, ?)`,
-            [complaint_id, orderDate, order_type, judgeName, order_details, compensation_amount || 0]
+            [complaint_id, orderDate, safeOrderType, judgeName, order_details, compAmountNum]
         );
+        const createdOrder = await db.get('SELECT * FROM case_orders WHERE id = ?', [orderRes.id]);
+        if (createdOrder && db.syncOrderToBlob) {
+            await db.syncOrderToBlob(createdOrder).catch(() => { });
+        }
 
-        if (status) {
-            await db.run(`UPDATE complaints SET status = ? WHERE id = ?`, [status, complaint_id]);
+        const validJudgeStatuses = ['Pending', 'In Progress', 'Under Review', 'Scheduled', 'Judgment Awaited', 'Resolved', 'Closed', 'Completed'];
+        if (status && validJudgeStatuses.includes(status)) {
+            await db.run(`UPDATE complaints SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [status, complaint_id]);
 
             // Sync the updated status to Vercel Blob so it persists across cold starts.
             const updatedComplaint = await db.get('SELECT * FROM complaints WHERE id = ?', [complaint_id]);
@@ -89,15 +112,19 @@ router.post('/adjudicate', requireRole(['JUDGE']), async (req, res) => {
             }
         }
 
-        // Add a system remark for the timeline
-        await db.run(
+        // Add a system remark for the timeline and sync to blob
+        const remarkRes = await db.run(
             `INSERT INTO remarks (complaint_id, user_id, remark) VALUES (?, ?, ?)`,
-            [complaint_id, req.session.userId, `[System Notice] Judgment / Order Issued (${order_type}):\n${order_details}`]
+            [complaint_id, req.session.userId, `[System Notice] Judgment / Order Issued (${safeOrderType}):\n${order_details}${compAmountNum > 0 ? `\nCompensation Amount: ${compAmountNum} ETB` : ''}`]
         );
+        const createdRemark = await db.get('SELECT * FROM remarks WHERE id = ?', [remarkRes.id]);
+        if (createdRemark && db.syncRemarkToBlob) {
+            await db.syncRemarkToBlob(createdRemark).catch(() => { });
+        }
 
-        // Await AI-generated SMS & notification to respondent so Vercel serverless functions do not terminate prematurely
+        // Await AI-generated SMS & notifications to both Respondent and Complainant
         try {
-            const smsResult = await notifications.notifyRespondentJudgmentSms(complaint_id, order_details, order_type, custom_sms_text);
+            const smsResult = await notifications.notifyRespondentJudgmentSms(complaint_id, order_details, safeOrderType, custom_sms_text);
             if (smsResult && smsResult.success) {
                 console.log(`[AI SMS] Judgment SMS dispatched to ${smsResult.phone || 'respondent'}`);
             } else if (smsResult) {
@@ -107,10 +134,154 @@ router.post('/adjudicate', requireRole(['JUDGE']), async (req, res) => {
             console.error('[AI SMS] Dispatch failed:', smsErr.message || smsErr);
         }
 
-        res.json({ message: 'Judgment/Order saved successfully. SMS notification dispatched to respondent.' });
+        res.json({ message: 'Judgment/Order saved successfully. Notifications dispatched to parties.' });
     } catch (err) {
         console.error('Adjudicate error:', err);
-        res.status(500).json({ error: 'Failed to save order.' });
+        res.status(500).json({ error: 'Failed to save order: ' + err.message });
+    }
+});
+
+// POST /api/judge/case/:id/notify
+// Judge sends ongoing updates, hearing dates, interim rulings, or messages to Complainant & Respondent
+router.post('/case/:id/notify', requireRole(['JUDGE']), async (req, res) => {
+    const complaintId = req.params.id;
+    const { recipient_target, update_type, subject, message, hearing_date, hearing_time, courtroom } = req.body;
+
+    if (!message || String(message).trim() === '') {
+        return res.status(400).json({ error: 'Notification message cannot be empty.' });
+    }
+
+    const allowedTargets = ['both', 'complainant', 'respondent'];
+    const target = allowedTargets.includes(String(recipient_target || '').toLowerCase())
+        ? String(recipient_target).toLowerCase()
+        : 'both';
+    const cleanType = (update_type || 'Case Update').trim();
+
+    try {
+        const complaint = await db.get('SELECT * FROM complaints WHERE id = ?', [complaintId]);
+        if (!complaint) {
+            return res.status(404).json({ error: 'Case not found.' });
+        }
+
+        if (['Closed', 'Completed'].includes(complaint.status)) {
+            return res.status(403).json({
+                error: `This case is marked as "${complaint.status}". Further updates and notifications are locked.`
+            });
+        }
+
+        const judgeName = req.session.username;
+        const recipientLabel = target === 'both' ? 'Complainant & Respondent' : (target === 'complainant' ? 'Complainant' : 'Respondent');
+        const remarkText = `[Judicial ${cleanType} → ${recipientLabel}]${subject ? ` ${subject}:` : ''}\n${message.trim()}${hearing_date ? `\n📅 Hearing Date: ${hearing_date}${hearing_time ? ` at ${hearing_time}` : ''}${courtroom ? ` (${courtroom})` : ''}` : ''}`;
+
+        const remarkRes = await db.run(
+            `INSERT INTO remarks (complaint_id, user_id, remark) VALUES (?, ?, ?)`,
+            [complaintId, req.session.userId, remarkText]
+        );
+        const createdRemark = await db.get(
+            `SELECT r.*, COALESCE(u.username, 'Judge') as username, u.role FROM remarks r LEFT JOIN users u ON r.user_id = u.id WHERE r.id = ?`,
+            [remarkRes.id]
+        );
+        if (createdRemark && db.syncRemarkToBlob) {
+            await db.syncRemarkToBlob(createdRemark).catch(() => { });
+        }
+
+        // If a hearing date is supplied, also record it on the case & court_sessions
+        if (hearing_date && String(hearing_date).trim() !== '') {
+            const sessRes = await db.run(
+                `INSERT INTO court_sessions (complaint_id, session_number, judge_name, session_date, session_time, courtroom, hearing_type, notes)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                [complaintId, 1, judgeName, hearing_date, hearing_time || '', courtroom || '', 'Substantive', message.trim()]
+            );
+            const createdSess = await db.get('SELECT * FROM court_sessions WHERE id = ?', [sessRes.id]);
+            if (createdSess && db.syncSessionToBlob) {
+                await db.syncSessionToBlob(createdSess).catch(() => { });
+            }
+
+            const nextStatus = ['Filed', 'Pending', 'Under Review'].includes(complaint.status) ? 'Scheduled' : complaint.status;
+            await db.run(
+                `UPDATE complaints SET hearing_date = ?, status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+                [hearing_date, nextStatus, complaintId]
+            );
+            const updatedComp = await db.get('SELECT * FROM complaints WHERE id = ?', [complaintId]);
+            if (updatedComp) {
+                await db.syncComplaintToBlob(updatedComp).catch(() => { });
+            }
+        }
+
+        // Dispatch In-App + Email notifications simultaneously (or individually)
+        const notifRes = await notifications.notifyJudgeCaseUpdate(complaintId, {
+            judgeName,
+            recipientTarget: target,
+            updateType: cleanType,
+            subject: subject || '',
+            message: message.trim(),
+            hearingDate: hearing_date || null,
+            hearingTime: hearing_time || null,
+            courtroom: courtroom || null
+        });
+
+        res.status(201).json({
+            message: `Notification sent to ${recipientLabel} (in-app & email).`,
+            remark: createdRemark,
+            delivery: notifRes
+        });
+    } catch (err) {
+        console.error('Judge notify error:', err);
+        res.status(500).json({ error: 'Failed to send case notification: ' + err.message });
+    }
+});
+
+// PATCH /api/judge/case/:id/status
+// Judge explicitly updates case status (including Closed / Completed which locks the case)
+router.patch('/case/:id/status', requireRole(['JUDGE']), async (req, res) => {
+    const complaintId = req.params.id;
+    const { status } = req.body;
+    const allowedStatuses = ['Under Review', 'In Progress', 'Scheduled', 'Judgment Awaited', 'Resolved', 'Completed', 'Closed'];
+
+    if (!status || !allowedStatuses.includes(status)) {
+        return res.status(400).json({ error: 'Invalid status. Allowed: ' + allowedStatuses.join(', ') });
+    }
+
+    try {
+        const complaint = await db.get('SELECT * FROM complaints WHERE id = ?', [complaintId]);
+        if (!complaint) {
+            return res.status(404).json({ error: 'Case not found.' });
+        }
+
+        if (['Closed', 'Completed'].includes(complaint.status)) {
+            return res.status(403).json({
+                error: `This case is already marked as "${complaint.status}" and is permanently locked against further updates.`
+            });
+        }
+
+        await db.run(
+            `UPDATE complaints SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+            [status, complaintId]
+        );
+
+        const updatedComplaint = await db.get('SELECT * FROM complaints WHERE id = ?', [complaintId]);
+        if (updatedComplaint) {
+            await db.syncComplaintToBlob(updatedComplaint).catch(() => { });
+        }
+
+        const lockNote = ['Closed', 'Completed'].includes(status)
+            ? ` Case thread and notifications are now locked.`
+            : '';
+        const remarkRes = await db.run(
+            `INSERT INTO remarks (complaint_id, user_id, remark) VALUES (?, ?, ?)`,
+            [complaintId, req.session.userId, `[Judicial Status Update] Judge ${req.session.username} updated case status to "${status}".${lockNote}`]
+        );
+        const createdRemark = await db.get('SELECT * FROM remarks WHERE id = ?', [remarkRes.id]);
+        if (createdRemark && db.syncRemarkToBlob) {
+            await db.syncRemarkToBlob(createdRemark).catch(() => { });
+        }
+
+        await notifications.notifyStatusChange(complaintId, status).catch(() => { });
+
+        res.json({ message: `Case status updated to "${status}".${lockNote}` });
+    } catch (err) {
+        console.error('Judge status update error:', err);
+        res.status(500).json({ error: 'Failed to update case status: ' + err.message });
     }
 });
 

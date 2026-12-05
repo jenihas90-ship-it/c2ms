@@ -128,6 +128,57 @@ async function notifyNewComplaint(complaintId) {
  * notification panel and stay visible until dismissed, ensuring staff never miss
  * a newly filed complaint regardless of Vercel worker isolation.
  */
+async function createInAppNotification(userId, message, complaintId = null) {
+  if (!userId || !message) return null;
+  try {
+    const res = await db.run(
+      `INSERT INTO in_app_notifications (user_id, message, complaint_id) VALUES (?, ?, ?)`,
+      [Number(userId), message, complaintId ? Number(complaintId) : null]
+    );
+    if (res && res.id && db.syncNotificationToBlob) {
+      await db.syncNotificationToBlob({
+        id: res.id,
+        user_id: Number(userId),
+        message,
+        complaint_id: complaintId ? Number(complaintId) : null,
+        is_read: 0,
+        created_at: new Date().toISOString()
+      }).catch(() => { });
+    }
+    return res.id;
+  } catch (e) {
+    console.warn(`[InAppNotify] Could not insert notification for user #${userId}:`, e.message);
+    return null;
+  }
+}
+
+async function findRespondentUsersForCase(c) {
+  if (!c) return [];
+  const email = c.respondent_email ? String(c.respondent_email).trim().toLowerCase() : '';
+  const rawPhone = c.respondent_phone ? String(c.respondent_phone).trim().replace(/\s+/g, '') : '';
+  const localPhone = rawPhone.startsWith('+251') ? '0' + rawPhone.slice(4) : (rawPhone.startsWith('251') ? '0' + rawPhone.slice(3) : rawPhone);
+  const intlPhone = normalizePhone(rawPhone);
+  try {
+    const rows = await db.all(
+      `SELECT id, username, email, role FROM users
+       WHERE LOWER(role) = 'respondent'
+       AND (
+         (? != '' AND LOWER(email) = ?)
+         OR (? != '' AND (phone = ? OR phone = ? OR username = ? OR username = ?))
+         OR (? IS NOT NULL AND id = ?)
+       )`,
+      [
+        email, email,
+        rawPhone, localPhone, intlPhone, localPhone, intlPhone,
+        c.respondent_user_id || null, c.respondent_user_id || -1
+      ]
+    );
+    return rows || [];
+  } catch (e) {
+    return [];
+  }
+}
+
 async function notifyStaffNewComplaint(complaintId) {
   try {
     const c = await db.get('SELECT * FROM complaints WHERE id = ?', [complaintId]);
@@ -140,14 +191,7 @@ async function notifyStaffNewComplaint(complaintId) {
     const msg = `📋 New complaint #${c.case_number || c.id} filed: "${c.title}" (${c.category}). Click to review.`;
 
     for (const staff of staffUsers) {
-      try {
-        await db.run(
-          `INSERT INTO in_app_notifications (user_id, message, complaint_id) VALUES (?, ?, ?)`,
-          [staff.id, msg, c.id]
-        );
-      } catch (e) {
-        console.warn(`[StaffNotify] Could not insert notification for user #${staff.id}:`, e.message);
-      }
+      await createInAppNotification(staff.id, msg, c.id);
     }
     console.log(`[StaffNotify] In-app notifications sent to ${staffUsers.length} staff for complaint #${complaintId}`);
   } catch (err) {
@@ -159,18 +203,39 @@ async function notifyStatusChange(complaintId, newStatus) {
   try {
     const c = await db.get('SELECT c.*, COALESCE(u.username, \'Anonymous\') as username, u.email FROM complaints c LEFT JOIN users u ON c.user_id = u.id WHERE c.id = ?', [complaintId]);
     if (!c) return;
-    const subject = `Complaint #${c.id} status updated: ${newStatus}`;
-    const text = `The status of your complaint titled '${c.title}' has been updated to: ${newStatus}.`;
+    const caseRef = c.case_number || '#' + c.id;
+    const subject = `Complaint ${caseRef} status updated: ${newStatus}`;
+    const text = `The status of your complaint titled '${c.title}' has been updated to: ${newStatus}.\n\nView details: ${BASE_URL}/dashboard.html`;
 
-    // Notify complainant
-    await sendMail({ to: c.email, subject, text });
+    const tasks = [];
+    // Notify complainant (in-app + email)
+    await createInAppNotification(c.user_id, `⚖️ Case ${caseRef} ("${c.title}") status changed to: ${newStatus}`, c.id);
+    if (c.email) tasks.push(sendMail({ to: c.email, subject, text }));
 
-    // Notify admins for critical changes (e.g., Rejected or Resolved)
-    if (newStatus === 'Resolved' || newStatus === 'Rejected') {
+    // Notify respondent (in-app + email)
+    const respUsers = await findRespondentUsersForCase(c);
+    for (const ru of respUsers) {
+      await createInAppNotification(ru.id, `⚖️ Case ${caseRef} ("${c.title}") status changed to: ${newStatus}`, c.id);
+    }
+    if (c.respondent_email) {
+      tasks.push(sendMail({
+        to: c.respondent_email,
+        subject: `⚖️ Case ${caseRef} Status Update: ${newStatus}`,
+        text: `Dear ${c.defendant_name || 'Respondent'},\n\nThe status of case "${c.title}" (${caseRef}) has been updated to: ${newStatus}.\n\nLogin to the Respondent Portal to view details:\n${PORTAL_URL}`,
+        html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #ddd;border-radius:8px;overflow:hidden"><div style="background:#1a3c5e;color:#fff;padding:18px 22px"><h2 style="margin:0;font-size:18px">⚖️ Case Status Update</h2></div><div style="padding:22px"><p>Dear <strong>${c.defendant_name || 'Respondent'}</strong>,</p><p>The status of case <strong>"${c.title}"</strong> (${caseRef}) has been updated to: <strong>${newStatus}</strong>.</p><p style="text-align:center;margin:20px 0"><a href="${PORTAL_URL}" target="_blank" style="display:inline-block;background:#1a3c5e;color:#fff;padding:12px 26px;border-radius:6px;text-decoration:none;font-weight:bold">🔐 Login to Respondent Portal</a></p></div></div>`
+      }));
+    }
+
+    // Notify admins for critical changes
+    if (['Resolved', 'Rejected', 'Closed', 'Completed'].includes(newStatus)) {
       const admins = await db.all("SELECT email FROM users WHERE LOWER(role) = 'admin'");
       for (const a of admins) {
-        await sendMail({ to: a.email, subject: `Complaint #${c.id} is now ${newStatus}`, text: `Complaint '${c.title}' changed to ${newStatus}.` });
+        if (a.email) tasks.push(sendMail({ to: a.email, subject: `Complaint #${c.id} is now ${newStatus}`, text: `Complaint '${c.title}' changed to ${newStatus}.` }));
       }
+    }
+
+    if (tasks.length > 0) {
+      await Promise.race([Promise.allSettled(tasks), new Promise(r => setTimeout(r, 4000))]);
     }
   } catch (err) {
     console.error('notifyStatusChange error:', err);
@@ -187,71 +252,59 @@ async function notifyRemarkAdded(complaintId, remark, authorId) {
 
     const subject = `New message on complaint #${c.id}: ${c.title}`;
     const excerpt = remark.length > 200 ? remark.slice(0, 197) + '...' : remark;
-    const linkText = `${BASE_URL}/dashboard.html`; // absolute UI link
+    const linkText = `${BASE_URL}/dashboard.html`;
+    const tasks = [];
 
     const upperRole = author.role ? author.role.toUpperCase() : '';
     if (upperRole === 'ADMIN' || upperRole === 'CLERK' || upperRole === 'JUDGE') {
-      // Notify complainant
-      const text = `A staff member (${author.username}) has posted a new message on your complaint #${c.id}.
+      const text = `A staff member (${author.username}) has posted a new message on your complaint #${c.id}.\n\nMessage: ${excerpt}\n\nView the conversation: ${linkText}`;
+      await createInAppNotification(c.user_id, `💬 New message from ${author.role} (${author.username}) on Case #${c.case_number || c.id}: ${excerpt}`, c.id);
+      if (c.email) tasks.push(sendMail({ to: c.email, subject, text }));
 
-Message: ${excerpt}
-
-View the conversation: ${linkText}`;
-      await sendMail({ to: c.email, subject, text });
-
-      // Notify respondent if they have email
+      const respUsers = await findRespondentUsersForCase(c);
+      for (const ru of respUsers) {
+        await createInAppNotification(ru.id, `💬 New message from ${author.role} (${author.username}) on Case #${c.case_number || c.id}: ${excerpt}`, c.id);
+      }
       if (c.respondent_email) {
         const respText = `A staff member (${author.username}) has posted a new message on the case where you are named as respondent (${c.title}).\n\nLogin to the respondent portal to view:\n${PORTAL_URL}`;
-        await sendMail({ to: c.respondent_email, subject, text: respText });
+        tasks.push(sendMail({ to: c.respondent_email, subject, text: respText }));
       }
 
-      // ── BONUS: Telegram via phone if linked (supplemental to email) ──────
       const respondentPhone = c.respondent_phone ? normalizePhone(c.respondent_phone) : null;
       if (respondentPhone) {
         const tgText = `⚖️ Court Update — Case #${c.case_number || c.id}\n\nA staff member (${author.username}) has posted a new message on your case. Check your email or login to the respondent portal for details.`;
-        const sentViaTelegram = await sendViaTelegramIfLinked(respondentPhone, tgText);
-        if (sentViaTelegram) {
-          console.log(`[Remark Telegram] ✅ Telegram also sent to ${respondentPhone}`);
-        }
+        tasks.push(sendViaTelegramIfLinked(respondentPhone, tgText));
       }
     } else if (upperRole === 'RESPONDENT') {
-      // Notify complainant and all admins/clerks
-      const text = `The respondent (${author.username}) has added a new message to complaint #${c.id}.
-
-Message: ${excerpt}
-
-Review the conversation: ${linkText}`;
-      await sendMail({ to: c.email, subject, text });
+      const text = `The respondent (${author.username}) has added a new message to complaint #${c.id}.\n\nMessage: ${excerpt}\n\nReview the conversation: ${linkText}`;
+      await createInAppNotification(c.user_id, `💬 Respondent replied on Case #${c.case_number || c.id}: ${excerpt}`, c.id);
+      if (c.email) tasks.push(sendMail({ to: c.email, subject, text }));
 
       const staff = await db.all("SELECT id, email FROM users WHERE role IN ('ADMIN', 'CLERK', 'admin', 'clerk', 'JUDGE', 'judge')");
       for (const a of staff) {
-        await sendMail({ to: a.email, subject, text });
-        try {
-          await db.run(
-            `INSERT INTO in_app_notifications (user_id, message, complaint_id) VALUES (?, ?, ?)`,
-            [a.id, `New message from Respondent on case #${c.case_number || c.id}`, c.id]
-          );
-        } catch (e) {
-          console.error("Failed to insert in_app_notification", e);
-        }
+        await createInAppNotification(a.id, `📩 Official response from Respondent (${author.username}) on case #${c.case_number || c.id}`, c.id);
+        if (a.email) tasks.push(sendMail({ to: a.email, subject, text }));
       }
     } else {
-      // Author is CITIZEN (complainant). Notify all admins/clerks, and respondent
-      const text = `The complainant (${author.username}) has added a new message to complaint #${c.id}.
-
-Message: ${excerpt}
-
-Review the conversation: ${linkText}`;
-
-      const staff = await db.all("SELECT email FROM users WHERE role IN ('ADMIN', 'CLERK', 'admin', 'clerk', 'admin')");
+      const text = `The complainant (${author.username}) has added a new message to complaint #${c.id}.\n\nMessage: ${excerpt}\n\nReview the conversation: ${linkText}`;
+      const staff = await db.all("SELECT id, email FROM users WHERE role IN ('ADMIN', 'CLERK', 'JUDGE', 'admin', 'clerk', 'judge')");
       for (const a of staff) {
-        await sendMail({ to: a.email, subject, text });
+        await createInAppNotification(a.id, `💬 Complainant message on Case #${c.case_number || c.id}: ${excerpt}`, c.id);
+        if (a.email) tasks.push(sendMail({ to: a.email, subject, text }));
       }
 
+      const respUsers = await findRespondentUsersForCase(c);
+      for (const ru of respUsers) {
+        await createInAppNotification(ru.id, `💬 Complainant message on Case #${c.case_number || c.id}: ${excerpt}`, c.id);
+      }
       if (c.respondent_email) {
         const respText = `The complainant (${author.username}) has posted a new message on the case where you are named as respondent (${c.title}).\n\nLogin to the respondent portal to view:\n${PORTAL_URL}`;
-        await sendMail({ to: c.respondent_email, subject, text: respText });
+        tasks.push(sendMail({ to: c.respondent_email, subject, text: respText }));
       }
+    }
+
+    if (tasks.length > 0) {
+      await Promise.race([Promise.allSettled(tasks), new Promise(r => setTimeout(r, 4000))]);
     }
   } catch (err) {
     console.error('notifyRemarkAdded error:', err);
@@ -412,18 +465,13 @@ async function notifySessionScheduled(complaintId, session) {
 
     // ── In-App notification for the respondent's user account ─────────────────
     try {
-      const respUser = await db.get(
-        `SELECT id FROM users WHERE (email = ? AND email != '') OR (username = ? AND username != '')`,
-        [c.respondent_email || '', c.respondent_phone || '']
-      );
-      if (respUser) {
-        await db.run(
-          `INSERT INTO in_app_notifications (user_id, message, complaint_id) VALUES (?, ?, ?)`,
-          [respUser.id, `Court Hearing Scheduled: ${hearing_type || 'Hearing'} on ${session_date || 'TBD'} — Case ${caseRef}`, c.id]
-        );
+      const respUsers = await findRespondentUsersForCase(c);
+      for (const ru of respUsers) {
+        await createInAppNotification(ru.id, `📅 Court Hearing Scheduled: ${hearing_type || 'Hearing'} on ${session_date || 'TBD'} — Case ${caseRef}`, c.id);
       }
+      await createInAppNotification(c.user_id, `📅 Court Hearing Scheduled: ${hearing_type || 'Hearing'} on ${session_date || 'TBD'} — Case ${caseRef}`, c.id);
     } catch (inAppErr) {
-      console.warn('[Session] Could not insert in_app_notification for respondent:', inAppErr.message);
+      console.warn('[Session] Could not insert in_app_notification:', inAppErr.message);
     }
   } catch (err) {
     console.error('[Notification] notifySessionScheduled error:', err.message || err);
@@ -477,33 +525,166 @@ async function notifyRespondentJudgmentSms(complaintId, orderDetails, orderType,
       }
     }
 
-    // Send Email
+    // Send Email with clickable Respondent Portal link
     if (c.respondent_email) {
-      const subject = `Court Judgment Issued: Case #${c.case_number || c.id}`;
-      const text = `Dear ${c.defendant_name || 'Respondent'},\n\nA ${orderType} has been issued by the court regarding complaint "${c.title}".\n\nJudgment Details:\n${orderDetails}\n\nLogin to the respondent portal to view your case updates.${PORTAL_URL ? `\nRespondent Portal: ${PORTAL_URL}` : ''}`;
-      await sendMail({ to: c.respondent_email, subject, text });
+      const caseRef = c.case_number || '#' + c.id;
+      const subject = `⚖️ Court Judgment Issued: Case ${caseRef}`;
+      const html = `
+        <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #ddd;border-radius:8px;overflow:hidden">
+          <div style="background:#1a3c5e;color:#fff;padding:20px 24px">
+            <h2 style="margin:0;font-size:20px">⚖️ Court Judgment / Order Issued</h2>
+            <p style="margin:4px 0 0;font-size:13px;opacity:0.85">Case Reference: ${caseRef}</p>
+          </div>
+          <div style="padding:24px">
+            <p>Dear <strong>${c.defendant_name || 'Respondent'}</strong>,</p>
+            <p>A <strong>${orderType}</strong> has been issued by the court regarding case <strong>"${c.title}"</strong>.</p>
+            <div style="background:#f8fafc;border-left:4px solid #1a3c5e;padding:12px 16px;margin:16px 0;white-space:pre-wrap">${orderDetails}</div>
+            <p style="text-align:center;margin:20px 0">
+              <a href="${PORTAL_URL}" target="_blank" style="display:inline-block;background:#1a3c5e;color:#fff;padding:12px 28px;border-radius:6px;text-decoration:none;font-size:15px;font-weight:bold">🔐 Login to Respondent Portal</a>
+            </p>
+            <p style="font-size:12px;color:#555;text-align:center">Direct link: <a href="${PORTAL_URL}" target="_blank" style="color:#1a3c5e">${PORTAL_URL}</a></p>
+          </div>
+        </div>`;
+      const text = `Dear ${c.defendant_name || 'Respondent'},\n\nA ${orderType} has been issued by the court regarding complaint "${c.title}".\n\nJudgment Details:\n${orderDetails}\n\nLogin to the Respondent Portal to view your case updates:\n${PORTAL_URL}`;
+      await sendMail({ to: c.respondent_email, subject, text, html });
     }
 
-    // Insert In-App Notification for Respondent user (if user account exists for this respondent)
+    // Insert In-App Notifications for both Complainant and Respondent
     try {
-      const respUser = await db.get(
-        `SELECT id FROM users WHERE (email = ? AND email != '') OR (username = ? AND username != '')`,
-        [c.respondent_email || '', c.respondent_phone || '']
-      );
-      if (respUser) {
-        await db.run(
-          `INSERT INTO in_app_notifications (user_id, message, complaint_id) VALUES (?, ?, ?)`,
-          [respUser.id, `Court Notice: A ${orderType} has been issued on case #${c.case_number || c.id}`, c.id]
-        );
+      const caseRef = c.case_number || '#' + c.id;
+      await createInAppNotification(c.user_id, `⚖️ Judgment Issued (${orderType}) on Case ${caseRef}: ${orderDetails.slice(0, 120)}`, c.id);
+      const respUsers = await findRespondentUsersForCase(c);
+      for (const ru of respUsers) {
+        await createInAppNotification(ru.id, `⚖️ Court Notice: A ${orderType} has been issued on case ${caseRef}`, c.id);
       }
     } catch (inAppErr) {
-      console.warn('[AI SMS] Could not insert in_app_notification for respondent:', inAppErr.message);
+      console.warn('[AI SMS] Could not insert in_app_notification:', inAppErr.message);
     }
 
     return { success: true, message: messageText };
   } catch (err) {
     console.error('[Notification] notifyRespondentJudgmentSms error:', err.message || err);
     return { success: false, error: err.message || 'Unknown error' };
+  }
+}
+
+/**
+ * Ongoing Judge Case Notification — sends updates, hearing dates, rulings, or messages
+ * simultaneously (or individually) to Complainant and/or Respondent via In-App + Email.
+ */
+async function notifyJudgeCaseUpdate(complaintId, {
+  judgeName = 'Presiding Judge',
+  recipientTarget = 'both', // 'both' | 'complainant' | 'respondent'
+  updateType = 'Case Update',
+  subject = '',
+  message = '',
+  hearingDate = null,
+  hearingTime = null,
+  courtroom = null
+} = {}) {
+  try {
+    let c = await db.get(
+      `SELECT c.*, COALESCE(u.username, 'Complainant') as complainant_username, u.email as complainant_email
+       FROM complaints c LEFT JOIN users u ON c.user_id = u.id WHERE c.id = ?`,
+      [complaintId]
+    );
+    if (!c && db.getComplaintFromBlob) {
+      c = await db.getComplaintFromBlob(complaintId);
+    }
+    if (!c) return { success: false, error: 'Case not found' };
+
+    const caseRef = c.case_number && c.case_number !== 'Pending Assignment' ? c.case_number : `#${c.id}`;
+    const courtName = c.court_name || 'the Court';
+    const cleanSubject = subject ? `${subject} — Case ${caseRef}` : `⚖️ Judicial ${updateType}: Case ${caseRef}`;
+    const target = String(recipientTarget || 'both').toLowerCase();
+
+    const notifyComplainant = target === 'both' || target === 'complainant';
+    const notifyRespondent = target === 'both' || target === 'respondent';
+
+    const hearingBlockHtml = hearingDate
+      ? `<p style="background:#eff6ff;border:1px solid #bfdbfe;padding:10px 14px;border-radius:6px;margin:12px 0"><strong>📅 Scheduled Hearing:</strong> ${hearingDate}${hearingTime ? ` at ${hearingTime}` : ''}${courtroom ? ` · Courtroom: ${courtroom}` : ''}</p>`
+      : '';
+    const hearingBlockText = hearingDate
+      ? `\nScheduled Hearing: ${hearingDate}${hearingTime ? ` at ${hearingTime}` : ''}${courtroom ? ` | Courtroom: ${courtroom}` : ''}\n`
+      : '';
+
+    const inAppSummary = `⚖️ [${updateType}] Judge ${judgeName} on Case ${caseRef}${subject ? ` — ${subject}` : ''}: ${message.slice(0, 140)}${message.length > 140 ? '...' : ''}`;
+    const results = { complainantNotified: false, respondentNotified: false };
+    const dispatchTasks = [];
+
+    if (notifyComplainant) {
+      await createInAppNotification(c.user_id, inAppSummary, c.id);
+      if (c.complainant_email && c.complainant_email.includes('@')) {
+        const compHtml = `
+          <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #ddd;border-radius:8px;overflow:hidden">
+            <div style="background:#1a3c5e;color:#fff;padding:20px 24px">
+              <h2 style="margin:0;font-size:20px">⚖️ Judicial ${updateType}</h2>
+              <p style="margin:4px 0 0;font-size:13px;opacity:0.85">Case: "${c.title}" (${caseRef}) · ${courtName}</p>
+            </div>
+            <div style="padding:24px">
+              <p>Dear <strong>${c.plaintiff_name || c.complainant_username || 'Complainant'}</strong>,</p>
+              <p><strong>Judge ${judgeName}</strong> has issued an update on your case:</p>
+              ${hearingBlockHtml}
+              <div style="background:#f8fafc;border-left:4px solid #6366f1;padding:14px;margin:16px 0;white-space:pre-wrap">${message}</div>
+              <p style="text-align:center;margin:20px 0">
+                <a href="${BASE_URL}/dashboard.html" target="_blank" style="display:inline-block;background:#4f46e5;color:#fff;padding:12px 26px;border-radius:6px;text-decoration:none;font-weight:bold">Open Complainant Dashboard</a>
+              </p>
+            </div>
+          </div>`;
+        const compText = `Dear ${c.plaintiff_name || c.complainant_username || 'Complainant'},\n\nJudge ${judgeName} has issued a ${updateType} on your case "${c.title}" (${caseRef}):\n${hearingBlockText}\n${message}\n\nView your dashboard: ${BASE_URL}/dashboard.html`;
+        dispatchTasks.push(sendMail({ to: c.complainant_email, subject: cleanSubject, text: compText, html: compHtml }));
+      }
+      results.complainantNotified = true;
+    }
+
+    if (notifyRespondent) {
+      const respUsers = await findRespondentUsersForCase(c);
+      for (const ru of respUsers) {
+        await createInAppNotification(ru.id, inAppSummary, c.id);
+      }
+      const respPortalLink = `${PORTAL_URL}?caseId=${c.id}`;
+      if (c.respondent_email && c.respondent_email.includes('@')) {
+        const respHtml = `
+          <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #ddd;border-radius:8px;overflow:hidden">
+            <div style="background:#1a3c5e;color:#fff;padding:20px 24px">
+              <h2 style="margin:0;font-size:20px">⚖️ Judicial ${updateType}</h2>
+              <p style="margin:4px 0 0;font-size:13px;opacity:0.85">Case: "${c.title}" (${caseRef}) · ${courtName}</p>
+            </div>
+            <div style="padding:24px">
+              <p>Dear <strong>${c.defendant_name || 'Respondent'}</strong>,</p>
+              <p><strong>Judge ${judgeName}</strong> has issued an update regarding the court case where you are named as respondent:</p>
+              ${hearingBlockHtml}
+              <div style="background:#f8fafc;border-left:4px solid #1a3c5e;padding:14px;margin:16px 0;white-space:pre-wrap">${message}</div>
+              <p style="text-align:center;margin:20px 0">
+                <a href="${respPortalLink}" target="_blank" style="display:inline-block;background:#1a3c5e;color:#fff;padding:12px 28px;border-radius:6px;text-decoration:none;font-size:15px;font-weight:bold">🔐 Login to Respondent Portal</a>
+              </p>
+              <p style="font-size:12px;color:#555;text-align:center">Respondent Portal Link: <a href="${respPortalLink}" target="_blank" style="color:#1a3c5e">${respPortalLink}</a></p>
+            </div>
+          </div>`;
+        const respText = `Dear ${c.defendant_name || 'Respondent'},\n\nJudge ${judgeName} has issued a ${updateType} regarding case "${c.title}" (${caseRef}):\n${hearingBlockText}\n${message}\n\nLogin to the Respondent Portal to review and respond:\n${respPortalLink}`;
+        dispatchTasks.push(sendMail({ to: c.respondent_email, subject: cleanSubject, text: respText, html: respHtml }));
+      }
+      try {
+        await db.run(
+          `INSERT INTO sms_logs (complaint_id, recipient_phone, message, status) VALUES (?, ?, ?, ?)`,
+          [c.id, c.respondent_email || c.respondent_phone || 'respondent', `[${updateType}] ${message}`, 'judge_notice']
+        );
+      } catch (_) { }
+      if (c.respondent_phone) {
+        const respPhone = normalizePhone(c.respondent_phone);
+        dispatchTasks.push(sendViaTelegramIfLinked(respPhone, `⚖️ Judge ${updateType} — Case ${caseRef}\n\n${message}\n\nLogin: ${respPortalLink}`).catch(() => { }));
+      }
+      results.respondentNotified = true;
+    }
+
+    if (dispatchTasks.length > 0) {
+      await Promise.race([Promise.allSettled(dispatchTasks), new Promise(r => setTimeout(r, 4000))]);
+    }
+
+    return { success: true, ...results };
+  } catch (err) {
+    console.error('[Notification] notifyJudgeCaseUpdate error:', err.message || err);
+    return { success: false, error: err.message };
   }
 }
 
@@ -515,5 +696,8 @@ module.exports = {
   notifyRespondentOfComplaint,
   notifySessionScheduled,
   notifyRespondentJudgmentSms,
+  notifyJudgeCaseUpdate,
+  createInAppNotification,
+  findRespondentUsersForCase,
   sendMail
 };

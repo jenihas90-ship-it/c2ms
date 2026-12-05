@@ -59,6 +59,9 @@
                 <button id="nav-chat" class="nav-item role-citizen hidden" onclick="window.location.href='/chat.html'">
                     <span>💬</span> Support Chat
                 </button>
+                <button id="nav-profile" class="nav-item" onclick="openProfileModal()">
+                    <span>👤</span> My Profile
+                </button>
             </nav>
 
             <div class="sidebar-footer">
@@ -84,8 +87,8 @@
                             <option value="om">🌳 Afaan Oromo</option>
                         </select>
                     </div>
-                    <!-- Notification Bell for Staff -->
-                    <div id="notification-bell-container" class="role-staff hidden"
+                    <!-- Notification Bell for All Users (Complainants & Staff) -->
+                    <div id="notification-bell-container"
                         style="position:relative; cursor:pointer; margin-right: 15px;"
                         onclick="toggleNotifications(event)">
                         <span style="font-size:1.4rem;">🔔</span>
@@ -331,7 +334,7 @@
                                 <div class="inspector-row-grid">
                                     <div class="form-group">
                                         <label for="comp-case-number" data-i18n="wz_label_case_num">Case Number (if known)</label>
-                                        <input type="text" id="comp-case-number" data-lang-ignore="true" data-i18n-placeholder="wz_ph_case_num" placeholder="e.g. CV-2026-00123">
+                                        <input type="text" id="comp-case-number" data-lang-ignore="true" data-validate="numeric" data-label="Case Number / ID" maxlength="20" placeholder="Digits only (e.g. 202600123)">
                                     </div>
                                     <div class="form-group">
                                         <label for="comp-hearing-date" data-i18n="wz_label_hearing_date">Hearing Date (if scheduled)</label>
@@ -356,10 +359,10 @@
                                 <div class="inspector-row-grid">
                                     <div class="form-group">
                                         <label data-i18n="wz_label_complainant">Complainant Details (You)</label>
-                                        <input type="text" id="comp-complainant-name" required data-lang-validate="true"
-                                            data-i18n-placeholder="wz_ph_name" placeholder="Full Name">
-                                        <input type="tel" id="comp-complainant-phone" data-i18n-placeholder="wz_ph_phone"
-                                            placeholder="Your Phone Number" style="margin-top:0.4rem;">
+                                        <input type="text" id="comp-complainant-name" required data-lang-validate="true" data-validate="person-name" data-label="Complainant Full Name"
+                                            data-i18n-placeholder="wz_ph_name" placeholder="Full Name (letters & spaces only)">
+                                        <input type="tel" id="comp-complainant-phone" required data-validate="eth-phone" data-label="Complainant Phone" maxlength="10" data-i18n-placeholder="wz_ph_phone"
+                                            placeholder="09XXXXXXXX or 07XXXXXXXX (10 digits)" style="margin-top:0.4rem;">
                                         <select id="comp-complainant-country" required style="margin-top:0.4rem;">
                                             <option value="" disabled selected data-i18n="wz_ph_country">Country</option>
                                         </select>
@@ -382,8 +385,12 @@
                                         </select>
                                         <input type="text" id="comp-complainant-woreda" data-i18n-placeholder="wz_ph_woreda"
                                             placeholder="Woreda" required data-lang-validate="true" style="margin-top:0.4rem;">
-                                        <input type="text" id="comp-complainant-kebele" data-lang-ignore="true" data-i18n-placeholder="wz_ph_kebele"
-                                            placeholder="Kebele" style="margin-top:0.4rem;">
+                                        <input type="text" id="comp-complainant-kebele" data-lang-ignore="true" data-validate="numeric" data-label="Complainant Kebele Number" maxlength="10" data-i18n-placeholder="wz_ph_kebele"
+                                            placeholder="Kebele # (digits only)" style="margin-top:0.4rem;">
+                                        <div style="display:grid; grid-template-columns:1.5fr 1fr; gap:0.4rem; margin-top:0.4rem;">
+                                            <input type="text" id="comp-complainant-nid-number" data-lang-ignore="true" data-validate="numeric" data-label="National ID Number" maxlength="20" placeholder="National ID # (digits only)">
+                                            <input type="text" id="comp-complainant-age" data-lang-ignore="true" data-validate="numeric" data-min="18" data-max="120" data-label="Age" maxlength="3" placeholder="Age (18+)">
+                                        </div>
                                         <select id="comp-complainant-language" style="margin-top:0.4rem;">
                                             <option value="" disabled selected data-i18n="wz_label_pref_lang">Preferred Language</option>
                                             <option value="English">English</option>
@@ -395,12 +402,12 @@
                                     </div>
                                     <div class="form-group">
                                         <label data-i18n="wz_label_respondent">Respondent Details (Opposing Party)</label>
-                                        <input type="text" id="comp-respondent-name" required data-lang-validate="true"
-                                            data-i18n-placeholder="wz_ph_resp_name" placeholder="Full Name or Org">
-                                        <input type="tel" id="comp-respondent-phone" data-i18n-placeholder="wz_ph_resp_phone"
-                                            placeholder="Respondent Phone (Required)" required style="margin-top:0.4rem;">
-                                        <input type="email" id="comp-respondent-email" data-i18n-placeholder="wz_ph_resp_email"
-                                            placeholder="Respondent Email" style="margin-top:0.4rem;">
+                                        <input type="text" id="comp-respondent-name" required data-lang-validate="true" data-validate="person-name" data-label="Respondent Full Name"
+                                            data-i18n-placeholder="wz_ph_resp_name" placeholder="Full Name (letters & spaces only)">
+                                        <input type="tel" id="comp-respondent-phone" data-validate="eth-phone" data-label="Respondent Phone" maxlength="10" data-i18n-placeholder="wz_ph_resp_phone"
+                                            placeholder="09XXXXXXXX or 07XXXXXXXX (Required)" required style="margin-top:0.4rem;">
+                                        <input type="email" id="comp-respondent-email" data-validate="email" data-label="Respondent Email" data-i18n-placeholder="wz_ph_resp_email"
+                                            placeholder="Respondent Email (e.g. name@example.com)" style="margin-top:0.4rem;">
                                         <select id="comp-respondent-country" required style="margin-top:0.4rem;">
                                             <option value="" disabled selected data-i18n="wz_ph_country">Country</option>
                                         </select>
@@ -423,8 +430,9 @@
                                         </select>
                                         <input type="text" id="comp-respondent-woreda" data-i18n-placeholder="wz_ph_woreda"
                                             placeholder="Woreda" required data-lang-validate="true" style="margin-top:0.4rem;">
-                                        <input type="text" id="comp-respondent-kebele" data-lang-ignore="true" data-i18n-placeholder="wz_ph_kebele"
-                                            placeholder="Kebele" style="margin-top:0.4rem;">
+                                        <input type="text" id="comp-respondent-kebele" data-lang-ignore="true" data-validate="numeric" data-label="Respondent Kebele Number" maxlength="10" data-i18n-placeholder="wz_ph_kebele"
+                                            placeholder="Kebele # (digits only)" style="margin-top:0.4rem;">
+                                        <input type="text" id="comp-respondent-nid-number" data-lang-ignore="true" data-validate="numeric" data-label="Respondent National ID Number" maxlength="20" placeholder="Respondent National ID # (digits only, optional)" style="margin-top:0.4rem;">
                                         <select id="comp-respondent-language" style="margin-top:0.4rem;">
                                             <option value="" disabled selected data-i18n="wz_label_pref_lang">Preferred Language</option>
                                             <option value="English">English</option>
@@ -658,6 +666,7 @@
             </div>
 
             <div class="details-modal-body">
+                <div id="inspector-lock-banner" class="hidden" style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:0.75rem 1rem; border-radius:8px; margin-bottom:1rem; font-size:0.85rem; font-weight:600;">🔒 This case is marked as Closed/Completed. Messaging, notifications, and further edits are permanently locked.</div>
                 <!-- Ticket Information -->
                 <article class="inspector-details-card">
                     <div class="inspector-label">Subject Title</div>
@@ -775,6 +784,9 @@
                         style="font-size:0.95rem; font-weight: 500; color:#1e293b; white-space:pre-wrap; background: #ffffff; border: 1px solid #fecaca; padding: 0.8rem; border-radius: 6px;">
                         <!-- JS injected -->
                     </div>
+                    <div id="inspect-formal-response-attachment-row" class="hidden" style="margin-top:0.65rem;">
+                        <a href="#" id="inspect-formal-response-attachment-link" target="_blank" class="attachment-link-btn" style="display:inline-flex; align-items:center; gap:0.4rem; background:#ffffff; border:1px solid #cbd5e1; padding:0.4rem 0.75rem; border-radius:6px; font-size:0.84rem; font-weight:600; color:#1e293b; text-decoration:none;">📎 View Respondent Attachment</a>
+                    </div>
                 </section>
 
                 <!-- ===== ORDERS & JUDGMENTS ===== -->
@@ -866,8 +878,12 @@
                     <div class="role-judge hidden"
                         style="display: flex; gap: 0.8rem; margin-top: 1rem; flex-wrap: wrap;">
                         <span class="inspector-label" style="margin-right: 0.5rem; width:100%;">Judicial Actions:</span>
-                        <button class="status-badge status-resolved-badge" style="cursor: pointer;"
+                        <button id="judge-notify-btn" class="status-badge" style="cursor: pointer; background:#2563eb; color:#fff;"
+                            onclick="openJudgeNotifyModal()">📣 Send Case Update / Notification</button>
+                        <button id="judge-judgment-btn" class="status-badge status-resolved-badge" style="cursor: pointer;"
                             onclick="openIssueJudgment()">⚖️ Issue Judgment / Order</button>
+                        <button id="judge-status-btn" class="status-badge" style="cursor: pointer; background:#0f172a; color:#fff;"
+                            onclick="openJudgeStatusModal()">🔐 Update Status / Close Case</button>
                         <button class="status-badge" style="cursor: pointer; background:#8a5cf6; color:#fff;"
                             onclick="openConfidentialNotes()">🔒 Confidential Notes</button>
                     </div>
@@ -1056,7 +1072,8 @@
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script src="/js/i18n.js?v=multi-v1"></script>
     <script src="/js/utils.js?v=4"></script>
-    <script src="/js/dashboard.js?v=4"></script>
+    <script src="/js/validators.js?v=1"></script>
+    <script src="/js/dashboard.js?v=5"></script>
 </body>
 
 </html>

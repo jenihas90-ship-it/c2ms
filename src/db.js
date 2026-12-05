@@ -148,6 +148,42 @@ const DEFAULT_USER_HASHES = {
 };
 
 function _ensureColumnMigrations(database) {
+  const userCols = [
+    'full_name TEXT',
+    'phone TEXT',
+    'national_id_number TEXT',
+    'age INTEGER'
+  ];
+  for (const colDef of userCols) {
+    try {
+      database.run(`ALTER TABLE users ADD COLUMN ${colDef}`);
+    } catch (_) { }
+  }
+
+  // Upgrade complaints table if its CHECK constraint does not yet include 'Completed'
+  try {
+    const tblRes = database.exec("SELECT sql FROM sqlite_master WHERE type='table' AND name='complaints'");
+    const tblSql = (tblRes.length > 0 && tblRes[0].values.length > 0) ? String(tblRes[0].values[0][0] || '') : '';
+    if (tblSql && !tblSql.includes("'Completed'")) {
+      const updatedSql = tblSql.replace("'Closed'", "'Closed', 'Completed'");
+      if (updatedSql !== tblSql) {
+        const colInfo = database.exec("PRAGMA table_info(complaints)");
+        const existingCols = (colInfo.length > 0 ? colInfo[0].values.map(r => r[1]) : []);
+        const colsList = existingCols.join(', ');
+        database.run("PRAGMA foreign_keys = OFF;");
+        database.run(updatedSql.replace(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?["'`]?complaints["'`]?/i, 'CREATE TABLE complaints_v2'));
+        database.run(`INSERT INTO complaints_v2 (${colsList}) SELECT ${colsList} FROM complaints`);
+        database.run("DROP TABLE complaints");
+        database.run("ALTER TABLE complaints_v2 RENAME TO complaints");
+        database.run("PRAGMA foreign_keys = ON;");
+        console.log('[Migration] Upgraded complaints table CHECK constraint to allow Completed status.');
+      }
+    }
+  } catch (migErr) {
+    try { database.run("PRAGMA foreign_keys = ON;"); } catch (_) { }
+    console.warn('[Migration] Could not upgrade complaints CHECK constraint:', migErr.message);
+  }
+
   const newCols = [
     'complainant_phone TEXT', 'complainant_country TEXT', 'complainant_region TEXT', 'complainant_woreda TEXT',
     'respondent_phone TEXT', 'respondent_email TEXT', 'respondent_country TEXT', 'respondent_region TEXT', 'respondent_woreda TEXT',
@@ -157,7 +193,9 @@ function _ensureColumnMigrations(database) {
     'complainant_kebele TEXT', 'respondent_kebele TEXT',
     'complainant_language TEXT', 'respondent_language TEXT', 'clerk_language TEXT', 'judge_language TEXT',
     'complainant_national_id TEXT', 'respondent_national_id TEXT', 'formal_response TEXT',
-    'respondent_user_id INTEGER'
+    'respondent_user_id INTEGER',
+    'respondent_attachment TEXT', 'respondent_attachment_name TEXT',
+    'complainant_nid_number TEXT', 'respondent_nid_number TEXT', 'complainant_age INTEGER'
   ];
   for (const colDef of newCols) {
     try {
@@ -185,6 +223,10 @@ function ensureSchema(database) {
         email TEXT UNIQUE NOT NULL,
         password TEXT NOT NULL,
         role TEXT CHECK(role IN ('CITIZEN', 'CLERK', 'JUDGE', 'ADMIN', 'RESPONDENT', 'complainant', 'admin')) NOT NULL,
+        full_name TEXT,
+        phone TEXT,
+        national_id_number TEXT,
+        age INTEGER,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `);
@@ -205,7 +247,7 @@ function ensureSchema(database) {
         hearing_date TEXT,
         description TEXT NOT NULL,
         priority TEXT CHECK(priority IN ('Low', 'Medium', 'High', 'Urgent')) NOT NULL,
-        status TEXT CHECK(status IN ('Pending', 'In Progress', 'Resolved', 'Rejected', 'Filed', 'Under Review', 'Scheduled', 'Judgment Awaited', 'Closed', 'Appeal Filed', 'Deleted')) DEFAULT 'Filed',
+        status TEXT CHECK(status IN ('Pending', 'In Progress', 'Resolved', 'Rejected', 'Filed', 'Under Review', 'Scheduled', 'Judgment Awaited', 'Closed', 'Completed', 'Appeal Filed', 'Deleted')) DEFAULT 'Filed',
         assignment_status TEXT CHECK(assignment_status IN ('Unassigned', 'Assigned to Judge', 'Assigned to Court')) DEFAULT 'Unassigned',
         assigned_judge TEXT,
         attachment_path TEXT,
@@ -215,12 +257,15 @@ function ensureSchema(database) {
         complainant_region TEXT,
         complainant_woreda TEXT,
         complainant_kebele TEXT,
+        complainant_nid_number TEXT,
+        complainant_age INTEGER,
         respondent_phone TEXT,
         respondent_email TEXT,
         respondent_country TEXT,
         respondent_region TEXT,
         respondent_woreda TEXT,
         respondent_kebele TEXT,
+        respondent_nid_number TEXT,
         complainant_language TEXT,
         respondent_language TEXT,
         complainant_national_id TEXT,
@@ -236,6 +281,8 @@ function ensureSchema(database) {
         is_served INTEGER DEFAULT 0,
         formal_response TEXT,
         respondent_user_id INTEGER,
+        respondent_attachment TEXT,
+        respondent_attachment_name TEXT,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -466,6 +513,20 @@ async function run(sql, params = []) {
     }
   }
 
+  // Pre-INSERT rehydration for remarks, notifications, case_orders, court_sessions
+  if (sqlUpper.startsWith('INSERT') && sql.toLowerCase().includes('into remarks')) {
+    try { await ensureRemarksRehydrated(database, true); } catch (_) { }
+  }
+  if (sqlUpper.startsWith('INSERT') && sql.toLowerCase().includes('into in_app_notifications')) {
+    try { await ensureNotificationsRehydrated(database, true); } catch (_) { }
+  }
+  if (sqlUpper.startsWith('INSERT') && sql.toLowerCase().includes('into case_orders')) {
+    try { await ensureOrdersRehydrated(database, true); } catch (_) { }
+  }
+  if (sqlUpper.startsWith('INSERT') && sql.toLowerCase().includes('into court_sessions')) {
+    try { await ensureSessionsRehydrated(database, true); } catch (_) { }
+  }
+
   try {
     database.run(sql, params);
     const result = database.exec("SELECT last_insert_rowid() as id, changes() as changes");
@@ -499,14 +560,14 @@ const COMPLAINT_COLUMNS = new Set([
   'description', 'priority', 'status', 'assignment_status', 'assigned_judge',
   'attachment_path', 'legal_representation',
   'complainant_phone', 'complainant_country', 'complainant_region', 'complainant_woreda',
-  'complainant_kebele', 'complainant_language', 'complainant_national_id',
+  'complainant_kebele', 'complainant_nid_number', 'complainant_age', 'complainant_language', 'complainant_national_id',
   'respondent_phone', 'respondent_email', 'respondent_country', 'respondent_region',
-  'respondent_woreda', 'respondent_kebele', 'respondent_language', 'respondent_national_id',
+  'respondent_woreda', 'respondent_kebele', 'respondent_nid_number', 'respondent_language', 'respondent_national_id',
   'clerk_language', 'judge_language',
   'court_fee_required', 'court_fee_amount', 'court_fee_paid', 'court_fee_method', 'court_fee_receipt', 'respondent_fee_receipt',
   'is_served', 'created_at', 'updated_at',
-  // Respondent formal response — must be listed here so it survives cold-start rehydration
-  'formal_response', 'respondent_user_id'
+  // Respondent formal response & attachment — listed here so they survive cold-start rehydration
+  'formal_response', 'respondent_user_id', 'respondent_attachment', 'respondent_attachment_name'
 ]);
 
 // Start at -Infinity so the very first request on a fresh worker ALWAYS reads from Blob.
@@ -529,7 +590,7 @@ async function ensureComplaintsRehydrated(database, force = false) {
       if (!c || !c.id) continue;
       if (!c.created_at && c.createdAt) c.created_at = c.createdAt;
       try {
-        const res = database.exec(`SELECT id FROM complaints WHERE id = ${Number(c.id)}`);
+        const res = database.exec(`SELECT id, status, updated_at FROM complaints WHERE id = ${Number(c.id)}`);
         const exists = res.length > 0 && res[0].values.length > 0;
 
         if (!exists) {
@@ -559,6 +620,14 @@ async function ensureComplaintsRehydrated(database, force = false) {
               }
             }
           }
+        } else {
+          // Sync mutable status/response/hearing fields from authoritative blob if updated
+          try {
+            database.run(
+              `UPDATE complaints SET status = COALESCE(?, status), formal_response = COALESCE(?, formal_response), hearing_date = COALESCE(?, hearing_date), is_served = COALESCE(?, is_served), respondent_attachment_name = COALESCE(?, respondent_attachment_name), updated_at = COALESCE(?, updated_at) WHERE id = ?`,
+              [c.status || null, c.formal_response || null, c.hearing_date || null, c.is_served !== undefined ? c.is_served : null, c.respondent_attachment_name || null, c.updated_at || null, Number(c.id)]
+            );
+          } catch (_) { }
         }
       } catch (innerErr) {
         console.warn(`[Rehydrate] Skipped corrupted item #${c.id}: ${innerErr.message}`);
@@ -572,11 +641,24 @@ async function ensureComplaintsRehydrated(database, force = false) {
 // Get single row
 async function get(sql, params = []) {
   const database = await getDb();
-  if (sql.includes('complaints')) {
+  const lower = sql.toLowerCase();
+  if (lower.includes('complaints')) {
     await ensureComplaintsRehydrated(database);
   }
-  if (sql.toLowerCase().includes('users')) {
+  if (lower.includes('users')) {
     await ensureUsersRehydrated(database);
+  }
+  if (lower.includes('remarks')) {
+    await ensureRemarksRehydrated(database);
+  }
+  if (lower.includes('in_app_notifications')) {
+    await ensureNotificationsRehydrated(database);
+  }
+  if (lower.includes('case_orders')) {
+    await ensureOrdersRehydrated(database);
+  }
+  if (lower.includes('court_sessions')) {
+    await ensureSessionsRehydrated(database);
   }
   const stmt = database.prepare(sql);
   stmt.bind(params);
@@ -596,11 +678,24 @@ async function get(sql, params = []) {
 // Get all rows
 async function all(sql, params = []) {
   const database = await getDb();
-  if (sql.includes('complaints')) {
+  const lower = sql.toLowerCase();
+  if (lower.includes('complaints')) {
     await ensureComplaintsRehydrated(database);
   }
-  if (sql.toLowerCase().includes('users')) {
+  if (lower.includes('users')) {
     await ensureUsersRehydrated(database);
+  }
+  if (lower.includes('remarks')) {
+    await ensureRemarksRehydrated(database);
+  }
+  if (lower.includes('in_app_notifications')) {
+    await ensureNotificationsRehydrated(database);
+  }
+  if (lower.includes('case_orders')) {
+    await ensureOrdersRehydrated(database);
+  }
+  if (lower.includes('court_sessions')) {
+    await ensureSessionsRehydrated(database);
   }
   const stmt = database.prepare(sql);
   stmt.bind(params);
@@ -824,7 +919,7 @@ async function _writeComplaintsBlob(complaintsList) {
 
 async function syncComplaintToBlob(complaintObj) {
   if (!process.env.BLOB_READ_WRITE_TOKEN || !complaintObj || !complaintObj.id) return;
-  const { attachment_path, court_fee_receipt, complainant_national_id, respondent_national_id, ...safeComplaint } = complaintObj;
+  const { attachment_path, court_fee_receipt, complainant_national_id, respondent_national_id, respondent_attachment, respondent_fee_receipt, ...safeComplaint } = complaintObj;
 
   const timestamp = Date.now();
   const created_at = safeComplaint.created_at || safeComplaint.createdAt || new Date().toISOString();
@@ -857,6 +952,30 @@ async function syncComplaintToBlob(complaintObj) {
     }
   } catch (e) {
     console.error(`[Blob] CRITICAL: syncComplaintToBlob failed for #${safeComplaint.id}:`, e.message);
+  }
+}
+
+async function saveAttachmentBlob(complaintId, type, dataUri, filename = '') {
+  if (!process.env.BLOB_READ_WRITE_TOKEN || !complaintId || !type || !dataUri) return;
+  try {
+    await putBlobSafe(`cms_file_${complaintId}_${type}.json`, {
+      complaintId: Number(complaintId),
+      type,
+      filename,
+      dataUri,
+      updatedAt: new Date().toISOString()
+    });
+  } catch (e) {
+    console.warn(`[Blob] saveAttachmentBlob failed for #${complaintId} (${type}):`, e.message);
+  }
+}
+
+async function getAttachmentBlob(complaintId, type) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN || !complaintId || !type) return null;
+  try {
+    return await readBlobJson(`cms_file_${complaintId}_${type}.json`);
+  } catch (e) {
+    return null;
   }
 }
 
@@ -939,6 +1058,10 @@ async function syncUserToBlob(userObj) {
       email: userObj.email,
       password: userObj.password,
       role: userObj.role,
+      full_name: userObj.full_name || null,
+      phone: userObj.phone || null,
+      national_id_number: userObj.national_id_number || null,
+      age: userObj.age !== undefined && userObj.age !== null ? Number(userObj.age) : null,
       created_at: userObj.created_at || new Date().toISOString()
     };
 
@@ -984,20 +1107,20 @@ async function ensureUsersRehydrated(database, force = false) {
         if (!exists) {
           if (u.id) {
             database.run(
-              `INSERT INTO users (id, username, email, password, role, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-              [Number(u.id), u.username, u.email, u.password, u.role, u.created_at || new Date().toISOString()]
+              `INSERT INTO users (id, username, email, password, role, full_name, phone, national_id_number, age, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [Number(u.id), u.username, u.email, u.password, u.role, u.full_name || null, u.phone || null, u.national_id_number || null, u.age || null, u.created_at || new Date().toISOString()]
             );
           } else {
             database.run(
-              `INSERT INTO users (username, email, password, role, created_at) VALUES (?, ?, ?, ?, ?)`,
-              [u.username, u.email, u.password, u.role, u.created_at || new Date().toISOString()]
+              `INSERT INTO users (username, email, password, role, full_name, phone, national_id_number, age, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [u.username, u.email, u.password, u.role, u.full_name || null, u.phone || null, u.national_id_number || null, u.age || null, u.created_at || new Date().toISOString()]
             );
           }
           console.log(`[UsersRehydrate] Loaded user ${u.username} (#${u.id}, ${u.role}) from blob into SQLite`);
         } else if (existingId) {
           database.run(
-            `UPDATE users SET password = ?, role = ? WHERE id = ?`,
-            [u.password, u.role, existingId]
+            `UPDATE users SET email = ?, password = ?, role = ?, full_name = COALESCE(?, full_name), phone = COALESCE(?, phone), national_id_number = COALESCE(?, national_id_number), age = COALESCE(?, age) WHERE id = ?`,
+            [u.email, u.password, u.role, u.full_name || null, u.phone || null, u.national_id_number || null, u.age || null, existingId]
           );
         }
       } catch (innerErr) {
@@ -1007,6 +1130,200 @@ async function ensureUsersRehydrated(database, force = false) {
   } catch (e) {
     console.warn('[UsersRehydrate] Warning:', e.message);
   }
+}
+
+// ─────────────────────────────────────────────────────────
+//  CROSS-WORKER BLOB PERSISTENCE FOR NOTIFICATIONS, REMARKS,
+//  CASE ORDERS & COURT SESSIONS
+// ─────────────────────────────────────────────────────────
+const NOTIFS_BLOB_KEY = 'cms_notifications.json';
+const REMARKS_BLOB_KEY = 'cms_remarks.json';
+const ORDERS_BLOB_KEY = 'cms_orders.json';
+const SESSIONS_BLOB_KEY = 'cms_sessions.json';
+
+async function _readArrayBlob(key) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN) return [];
+  try {
+    const data = await readBlobJson(key);
+    return Array.isArray(data) ? data : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+async function syncNotificationToBlob(notifObj) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN || !notifObj) return;
+  try {
+    const list = await _readArrayBlob(NOTIFS_BLOB_KEY);
+    const idx = list.findIndex(n => n.id && notifObj.id && Number(n.id) === Number(notifObj.id));
+    const rec = {
+      id: notifObj.id,
+      user_id: notifObj.user_id,
+      message: notifObj.message,
+      complaint_id: notifObj.complaint_id || null,
+      is_read: notifObj.is_read ? 1 : 0,
+      created_at: notifObj.created_at || new Date().toISOString()
+    };
+    if (idx >= 0) list[idx] = { ...list[idx], ...rec };
+    else list.push(rec);
+    await putBlobSafe(NOTIFS_BLOB_KEY, list.slice(-500));
+  } catch (e) {
+    console.warn('[NotifsBlob] syncNotificationToBlob failed:', e.message);
+  }
+}
+
+async function markNotificationReadInBlob(notifId) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN || !notifId) return;
+  try {
+    const list = await _readArrayBlob(NOTIFS_BLOB_KEY);
+    const idx = list.findIndex(n => Number(n.id) === Number(notifId));
+    if (idx >= 0) {
+      list[idx].is_read = 1;
+      await putBlobSafe(NOTIFS_BLOB_KEY, list);
+    }
+  } catch (_) { }
+}
+
+let lastNotifsRehydrate = -Infinity;
+async function ensureNotificationsRehydrated(database, force = false) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN) return;
+  const now = Date.now();
+  if (!force && (now - lastNotifsRehydrate < 10000)) return;
+  lastNotifsRehydrate = now;
+  try {
+    const items = await _readArrayBlob(NOTIFS_BLOB_KEY);
+    for (const n of items) {
+      if (!n || !n.id || !n.user_id || !n.message) continue;
+      try {
+        const res = database.exec(`SELECT id, is_read FROM in_app_notifications WHERE id = ${Number(n.id)}`);
+        if (res.length === 0 || res[0].values.length === 0) {
+          database.run(
+            `INSERT INTO in_app_notifications (id, user_id, message, complaint_id, is_read, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+            [Number(n.id), Number(n.user_id), n.message, n.complaint_id ? Number(n.complaint_id) : null, n.is_read ? 1 : 0, n.created_at || new Date().toISOString()]
+          );
+        } else if (n.is_read) {
+          database.run(`UPDATE in_app_notifications SET is_read = 1 WHERE id = ?`, [Number(n.id)]);
+        }
+      } catch (_) { }
+    }
+  } catch (_) { }
+}
+
+async function syncRemarkToBlob(remarkObj) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN || !remarkObj) return;
+  try {
+    const list = await _readArrayBlob(REMARKS_BLOB_KEY);
+    const idx = list.findIndex(r => r.id && remarkObj.id && Number(r.id) === Number(remarkObj.id));
+    const rec = {
+      id: remarkObj.id,
+      complaint_id: Number(remarkObj.complaint_id),
+      user_id: Number(remarkObj.user_id),
+      remark: remarkObj.remark,
+      created_at: remarkObj.created_at || new Date().toISOString()
+    };
+    if (idx >= 0) list[idx] = { ...list[idx], ...rec };
+    else list.push(rec);
+    await putBlobSafe(REMARKS_BLOB_KEY, list.slice(-1000));
+  } catch (e) {
+    console.warn('[RemarksBlob] syncRemarkToBlob failed:', e.message);
+  }
+}
+
+let lastRemarksRehydrate = -Infinity;
+async function ensureRemarksRehydrated(database, force = false) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN) return;
+  const now = Date.now();
+  if (!force && (now - lastRemarksRehydrate < 10000)) return;
+  lastRemarksRehydrate = now;
+  try {
+    const items = await _readArrayBlob(REMARKS_BLOB_KEY);
+    for (const r of items) {
+      if (!r || !r.id || !r.complaint_id || !r.remark) continue;
+      try {
+        const res = database.exec(`SELECT id FROM remarks WHERE id = ${Number(r.id)}`);
+        if (res.length === 0 || res[0].values.length === 0) {
+          database.run(
+            `INSERT INTO remarks (id, complaint_id, user_id, remark, created_at) VALUES (?, ?, ?, ?, ?)`,
+            [Number(r.id), Number(r.complaint_id), Number(r.user_id || 1), r.remark, r.created_at || new Date().toISOString()]
+          );
+        }
+      } catch (_) { }
+    }
+  } catch (_) { }
+}
+
+async function syncOrderToBlob(orderObj) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN || !orderObj) return;
+  try {
+    const list = await _readArrayBlob(ORDERS_BLOB_KEY);
+    const idx = list.findIndex(o => o.id && orderObj.id && Number(o.id) === Number(orderObj.id));
+    const rec = { ...orderObj, created_at: orderObj.created_at || new Date().toISOString() };
+    if (idx >= 0) list[idx] = { ...list[idx], ...rec };
+    else list.push(rec);
+    await putBlobSafe(ORDERS_BLOB_KEY, list.slice(-500));
+  } catch (e) {
+    console.warn('[OrdersBlob] syncOrderToBlob failed:', e.message);
+  }
+}
+
+let lastOrdersRehydrate = -Infinity;
+async function ensureOrdersRehydrated(database, force = false) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN) return;
+  const now = Date.now();
+  if (!force && (now - lastOrdersRehydrate < 15000)) return;
+  lastOrdersRehydrate = now;
+  try {
+    const items = await _readArrayBlob(ORDERS_BLOB_KEY);
+    for (const o of items) {
+      if (!o || !o.id || !o.complaint_id) continue;
+      try {
+        const res = database.exec(`SELECT id FROM case_orders WHERE id = ${Number(o.id)}`);
+        if (res.length === 0 || res[0].values.length === 0) {
+          database.run(
+            `INSERT INTO case_orders (id, complaint_id, order_date, order_type, judge_name, order_details, compensation_amount, document_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [Number(o.id), Number(o.complaint_id), o.order_date || '', o.order_type || 'Interim', o.judge_name || '', o.order_details || '', o.compensation_amount || 0, o.document_path || null, o.created_at || new Date().toISOString()]
+          );
+        }
+      } catch (_) { }
+    }
+  } catch (_) { }
+}
+
+async function syncSessionToBlob(sessionObj) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN || !sessionObj) return;
+  try {
+    const list = await _readArrayBlob(SESSIONS_BLOB_KEY);
+    const idx = list.findIndex(s => s.id && sessionObj.id && Number(s.id) === Number(sessionObj.id));
+    const rec = { ...sessionObj, created_at: sessionObj.created_at || new Date().toISOString() };
+    if (idx >= 0) list[idx] = { ...list[idx], ...rec };
+    else list.push(rec);
+    await putBlobSafe(SESSIONS_BLOB_KEY, list.slice(-500));
+  } catch (e) {
+    console.warn('[SessionsBlob] syncSessionToBlob failed:', e.message);
+  }
+}
+
+let lastSessionsRehydrate = -Infinity;
+async function ensureSessionsRehydrated(database, force = false) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN) return;
+  const now = Date.now();
+  if (!force && (now - lastSessionsRehydrate < 15000)) return;
+  lastSessionsRehydrate = now;
+  try {
+    const items = await _readArrayBlob(SESSIONS_BLOB_KEY);
+    for (const s of items) {
+      if (!s || !s.id || !s.complaint_id) continue;
+      try {
+        const res = database.exec(`SELECT id FROM court_sessions WHERE id = ${Number(s.id)}`);
+        if (res.length === 0 || res[0].values.length === 0) {
+          database.run(
+            `INSERT INTO court_sessions (id, complaint_id, session_number, judge_name, session_date, session_time, courtroom, hearing_type, outcome, next_hearing_date, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [Number(s.id), Number(s.complaint_id), Number(s.session_number || 1), s.judge_name || '', s.session_date || '', s.session_time || '', s.courtroom || '', s.hearing_type || 'Preliminary', s.outcome || null, s.next_hearing_date || null, s.notes || null, s.created_at || new Date().toISOString()]
+          );
+        }
+      } catch (_) { }
+    }
+  } catch (_) { }
 }
 
 // ─────────────────────────────────────────────────────────
@@ -1357,6 +1674,17 @@ module.exports = {
   getTelegramChatIdByPhone,
   syncUserToBlob,
   ensureUsersRehydrated,
+  syncNotificationToBlob,
+  markNotificationReadInBlob,
+  ensureNotificationsRehydrated,
+  syncRemarkToBlob,
+  ensureRemarksRehydrated,
+  syncOrderToBlob,
+  ensureOrdersRehydrated,
+  syncSessionToBlob,
+  ensureSessionsRehydrated,
+  saveAttachmentBlob,
+  getAttachmentBlob,
   putBlobSafe,
   fetchWithRetry,
   readBlobJson

@@ -31,6 +31,7 @@ router.patch('/:id/read', requireLogin, async (req, res) => {
         }
 
         await db.run('UPDATE in_app_notifications SET is_read = 1 WHERE id = ?', [notifId]);
+        await db.markNotificationReadInBlob(notifId).catch(() => { });
         res.json({ message: 'Marked as read' });
     } catch (err) {
         console.error('Update notification error:', err);

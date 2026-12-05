@@ -33,6 +33,12 @@ function setupDashboardView() {
     let icon = '🧑';
     const activeRole = currentUser.role ? currentUser.role.toUpperCase() : '';
 
+    if (activeRole === 'RESPONDENT') {
+        showToast('Access Denied: Respondents must use the Respondent Portal. Redirecting...', true);
+        window.location.replace('/respondent.html');
+        return;
+    }
+
     if (activeRole === 'ADMIN') {
         roleText = 'System Administrator';
         icon = '🛠️';
@@ -119,10 +125,8 @@ function setupDashboardView() {
         }
     }, 30000);
 
-    // Start polling for notifications if Staff
-    if (isStaff) {
-        startNotificationPolling();
-    }
+    // Start polling for notifications for ALL logged-in users (Citizens + Staff)
+    startNotificationPolling();
 }
 
 // Fetch stats and lists
@@ -497,9 +501,21 @@ async function openDetailsInspector(id) {
                 if (formalRespRemark) frText = formalRespRemark.remark;
             }
 
-            if (frText) {
+            const frAttRow = document.getElementById('inspect-formal-response-attachment-row');
+            const frAttLink = document.getElementById('inspect-formal-response-attachment-link');
+            const hasRespAtt = !!(c.respondent_attachment || c.respondent_attachment_name);
+            if (frAttRow && frAttLink) {
+                if (hasRespAtt) {
+                    frAttRow.classList.remove('hidden');
+                    frAttLink.href = `/api/complaints/${c.id}/respondent_attachment`;
+                    frAttLink.textContent = `📎 View Respondent Attachment${c.respondent_attachment_name ? ` (${c.respondent_attachment_name})` : ''}`;
+                } else {
+                    frAttRow.classList.add('hidden');
+                }
+            }
+            if (frText || hasRespAtt) {
                 frSection.classList.remove('hidden');
-                let formattedText = escapeHTML(frText);
+                let formattedText = escapeHTML(frText || 'Attachment submitted without text.');
                 formattedText = formattedText.replace('[FORMAL RESPONSE]\\n', '').replace('[FORMAL RESPONSE]', '');
                 document.getElementById('inspect-formal-response-text').innerHTML = formattedText;
             } else {
@@ -507,6 +523,26 @@ async function openDetailsInspector(id) {
                 document.getElementById('inspect-formal-response-text').innerHTML = '';
             }
         }
+
+        // Enforce Closed/Completed case lock in inspector UI
+        const isCaseLocked = ['Closed', 'Completed'].includes(c.status);
+        const lockBanner = document.getElementById('inspector-lock-banner');
+        if (lockBanner) lockBanner.classList.toggle('hidden', !isCaseLocked);
+        const chatInputEl = document.getElementById('chat-input');
+        const chatSendBtn = chatInputEl ? chatInputEl.nextElementSibling : null;
+        if (chatInputEl) {
+            chatInputEl.disabled = isCaseLocked;
+            chatInputEl.placeholder = isCaseLocked ? '🔒 Case is Closed/Completed — messaging locked' : 'Type a message...';
+        }
+        if (chatSendBtn) chatSendBtn.disabled = isCaseLocked;
+        const remarkBox = document.getElementById('remark-textarea');
+        const remarkBtn = document.querySelector('#remark-form button[type="submit"]');
+        if (remarkBox) remarkBox.disabled = isCaseLocked;
+        if (remarkBtn) remarkBtn.disabled = isCaseLocked;
+        ['judge-notify-btn', 'judge-judgment-btn', 'judge-status-btn', 'citizen-edit-btn', 'clerk-serve-btn'].forEach(btnId => {
+            const b = document.getElementById(btnId);
+            if (b) b.disabled = isCaseLocked;
+        });
 
         // Load timeline chat logs
         renderTimelineRemarks(remarks);
@@ -580,6 +616,7 @@ function renderTimelineRemarks(remarks) {
         'CLERK': { bg: '#e3f2fd', accent: '#0d47a1', label: '📋 Clerk' },
         'JUDGE': { bg: '#e8f5e9', accent: '#1b5e20', label: '⚖️ Judge' },
         'CITIZEN': { bg: '#f3e5f5', accent: '#6a1b9a', label: '👤 Citizen' },
+        'RESPONDENT': { bg: '#fff3e0', accent: '#e65100', label: '🧑‍⚖️ Respondent' },
     };
 
     remarks.forEach(r => {
@@ -837,6 +874,19 @@ function nextWizardStep(step, currentStepToValidate = null) {
     if (currentStepToValidate !== null) {
         const currentStepEl = document.getElementById(`wizard-step-${currentStepToValidate}`);
         if (currentStepEl) {
+            // Strict input validation (Ethiopian phone, numeric-only, person names, email)
+            if (window.StrictValidator) {
+                const strictRes = window.StrictValidator.validateContainer(currentStepEl);
+                if (!strictRes.isValid) {
+                    if (strictRes.firstInvalid) {
+                        strictRes.firstInvalid.focus();
+                        strictRes.firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }
+                    showToast(strictRes.error || 'Please fix the invalid fields before continuing.', true);
+                    return;
+                }
+            }
+
             // Check native HTML5 input validity
             const inputs = currentStepEl.querySelectorAll('input:not([type="radio"]), select, textarea');
             for (let input of inputs) {
@@ -907,6 +957,24 @@ async function handleFileComplaint(event) {
 
     const activeLang = getWizardFilingLanguage();
 
+    // 0. Strict data-type validation across entire complaint form
+    if (window.StrictValidator) {
+        const strictCheck = window.StrictValidator.validateContainer('#complaint-form');
+        if (!strictCheck.isValid) {
+            if (strictCheck.firstInvalid) {
+                const parentStep = strictCheck.firstInvalid.closest('.wizard-step');
+                if (parentStep && parentStep.id) {
+                    const stepNum = parseInt(parentStep.id.replace('wizard-step-', ''), 10);
+                    if (!isNaN(stepNum)) nextWizardStep(stepNum);
+                }
+                strictCheck.firstInvalid.focus();
+                strictCheck.firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            showToast(strictCheck.error || 'Please fix the highlighted validation errors.', true);
+            return;
+        }
+    }
+
     // 1. Full form script validation across all text inputs
     if (window.i18n && window.i18n.validator) {
         const formValidation = window.i18n.validator.validateContainer('#complaint-form', activeLang);
@@ -941,6 +1009,8 @@ async function handleFileComplaint(event) {
     const complainantRegion = document.getElementById('comp-complainant-region').value;
     const complainantWoreda = document.getElementById('comp-complainant-woreda').value;
     const complainantKebele = document.getElementById('comp-complainant-kebele')?.value || '';
+    const complainantNidNum = document.getElementById('comp-complainant-nid-number')?.value || '';
+    const complainantAge = document.getElementById('comp-complainant-age')?.value || '';
     
     // Default complainant language to selected filing language if not manually overridden
     let complainantLanguage = document.getElementById('comp-complainant-language')?.value || '';
@@ -954,6 +1024,7 @@ async function handleFileComplaint(event) {
     const respondentRegion = document.getElementById('comp-respondent-region').value;
     const respondentWoreda = document.getElementById('comp-respondent-woreda').value;
     const respondentKebele = document.getElementById('comp-respondent-kebele')?.value || '';
+    const respondentNidNum = document.getElementById('comp-respondent-nid-number')?.value || '';
     const respondentLanguage = document.getElementById('comp-respondent-language')?.value || '';
 
     // Explicit step-by-step required field check (safe with novalidate across all desktop/mobile browsers)
@@ -1031,6 +1102,8 @@ async function handleFileComplaint(event) {
         formData.append('complainant_region', complainantRegion);
         formData.append('complainant_woreda', complainantWoreda);
         formData.append('complainant_kebele', complainantKebele);
+        if (complainantNidNum) formData.append('complainant_nid_number', complainantNidNum);
+        if (complainantAge) formData.append('complainant_age', complainantAge);
         formData.append('complainant_language', complainantLanguage);
 
         formData.append('respondent_phone', respondentPhone);
@@ -1039,6 +1112,7 @@ async function handleFileComplaint(event) {
         formData.append('respondent_region', respondentRegion);
         formData.append('respondent_woreda', respondentWoreda);
         formData.append('respondent_kebele', respondentKebele);
+        if (respondentNidNum) formData.append('respondent_nid_number', respondentNidNum);
         formData.append('respondent_language', respondentLanguage);
 
         formData.append('national_id', nidFile);
@@ -1514,38 +1588,56 @@ async function openIssueJudgment() {
         html:
             '<select id="swal-order-type" class="swal2-input">' +
             '<option value="Final Judgment">Final Judgment</option>' +
-            '<option value="Interim Order">Interim Order</option>' +
+            '<option value="Interim">Interim Order</option>' +
             '<option value="Dismissal">Dismissal</option>' +
             '<option value="Settlement">Settlement</option>' +
             '<option value="Appeal">Appeal</option>' +
             '</select>' +
-            '<textarea id="swal-order-details" class="swal2-textarea" placeholder="Enter Order/Judgment Details here..." style="width: 80%; height: 120px;"></textarea>' +
-            '<div style="text-align: left; padding: 10px 20px;">' +
-            '<label><input type="checkbox" id="swal-status-update" checked> Mark this case as Resolved / Closed after issuing judgment</label>' +
+            '<input id="swal-comp-amount" type="text" data-validate="numeric" data-label="Compensation Amount" maxlength="12" class="swal2-input" placeholder="Compensation Amount (digits only, optional)">' +
+            '<textarea id="swal-order-details" class="swal2-textarea" placeholder="Enter Order/Judgment Details here..." style="width: 85%; height: 110px;"></textarea>' +
+            '<div style="text-align: left; padding: 8px 20px;">' +
+            '<label style="font-size:0.85rem;font-weight:600;display:block;margin-bottom:4px;">Case Status After Order:</label>' +
+            '<select id="swal-order-status" class="swal2-input" style="margin:0;width:100%;">' +
+            '<option value="Resolved">Resolved</option>' +
+            '<option value="Closed">Closed (Locks Case)</option>' +
+            '<option value="Completed">Completed (Locks Case)</option>' +
+            '<option value="">Keep Current Status Active</option>' +
+            '</select>' +
             '</div>',
         focusConfirm: false,
         showCancelButton: true,
         confirmButtonText: 'Preview & Send',
+        didOpen: () => {
+            if (window.StrictValidator) window.StrictValidator.attachAll(Swal.getHtmlContainer());
+        },
         preConfirm: () => {
-            const details = document.getElementById('swal-order-details').value;
+            if (window.StrictValidator) {
+                const check = window.StrictValidator.validateContainer(Swal.getHtmlContainer());
+                if (!check.isValid) {
+                    Swal.showValidationMessage(check.error);
+                    return false;
+                }
+            }
+            const details = document.getElementById('swal-order-details').value.trim();
             if (!details) {
                 Swal.showValidationMessage('Order details cannot be empty');
+                return false;
             }
             return {
                 order_type: document.getElementById('swal-order-type').value,
                 order_details: details,
-                statusUpdate: document.getElementById('swal-status-update').checked
-            }
+                compensation_amount: document.getElementById('swal-comp-amount').value.trim(),
+                status: document.getElementById('swal-order-status').value || null
+            };
         }
     });
 
     if (!formValues || !formValues.order_details) return;
 
-    const status = formValues.statusUpdate ? 'Resolved' : null;
-    const { order_type, order_details } = formValues;
+    const { order_type, order_details, compensation_amount, status } = formValues;
 
     // Store pending judgment data
-    _pendingJudgmentData = { complaint_id: currentComplaintId, order_type, order_details, status };
+    _pendingJudgmentData = { complaint_id: currentComplaintId, order_type, order_details, compensation_amount, status };
 
     // Show the AI SMS Preview modal
     const modal = document.getElementById('ai-sms-modal');
@@ -1810,4 +1902,179 @@ async function handleNotificationClick(notifId, complaintId, isRead) {
     setTimeout(() => {
         openDetailsInspector(complaintId);
     }, 200);
+}
+
+
+// ==========================================
+// Judge Ongoing Case Notifications & Locking
+// ==========================================
+async function openJudgeNotifyModal() {
+    if (!currentComplaintId) return;
+
+    const { value: formValues } = await Swal.fire({
+        title: '📣 Send Case Update / Notification',
+        width: '560px',
+        html:
+            '<div style="text-align:left; font-size:0.88rem;">' +
+            '  <label style="font-weight:600; display:block; margin-bottom:4px;">Send To:</label>' +
+            '  <select id="jn-recipient" class="swal2-input" style="margin:0 0 12px; width:100%;">' +
+            '    <option value="both">Both Complainant &amp; Respondent</option>' +
+            '    <option value="complainant">Complainant Only</option>' +
+            '    <option value="respondent">Respondent Only</option>' +
+            '  </select>' +
+            '  <label style="font-weight:600; display:block; margin-bottom:4px;">Notification Type:</label>' +
+            '  <select id="jn-type" class="swal2-input" style="margin:0 0 12px; width:100%;" onchange="document.getElementById(\'jn-hearing-fields\').style.display = this.value === \'Hearing Date\' ? \'block\' : \'none\';">' +
+            '    <option value="Case Update">Case Update / Message</option>' +
+            '    <option value="Hearing Date">Hearing Date Notice</option>' +
+            '    <option value="Interim Ruling">Interim Ruling / Directive</option>' +
+            '    <option value="Court Message">Official Court Message</option>' +
+            '  </select>' +
+            '  <div id="jn-hearing-fields" style="display:none; background:#f8fafc; padding:10px; border:1px solid #e2e8f0; border-radius:8px; margin-bottom:12px;">' +
+            '    <label style="font-weight:600; display:block; margin-bottom:4px;">Hearing Date, Time &amp; Courtroom</label>' +
+            '    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">' +
+            '      <input id="jn-date" type="date" class="swal2-input" style="margin:0; width:100%;" value="' + new Date().toISOString().split('T')[0] + '">' +
+            '      <input id="jn-time" type="time" class="swal2-input" style="margin:0; width:100%;" value="09:30">' +
+            '    </div>' +
+            '    <input id="jn-courtroom" type="text" class="swal2-input" style="margin:0; width:100%;" placeholder="Courtroom / Hall (e.g. Bench 3)">' +
+            '  </div>' +
+            '  <label style="font-weight:600; display:block; margin-bottom:4px;">Subject (Optional)</label>' +
+            '  <input id="jn-subject" type="text" class="swal2-input" style="margin:0 0 12px; width:100%;" placeholder="e.g. Document Submission Reminder">' +
+            '  <label style="font-weight:600; display:block; margin-bottom:4px;">Message / Details (Required)</label>' +
+            '  <textarea id="jn-message" class="swal2-textarea" style="margin:0; width:100%; height:110px;" placeholder="Enter hearing notice, ruling, or update for the parties..."></textarea>' +
+            '</div>',
+        focusConfirm: false,
+        showCancelButton: true,
+        confirmButtonText: '📨 Send Notification',
+        preConfirm: () => {
+            const msg = document.getElementById('jn-message').value.trim();
+            if (!msg) {
+                Swal.showValidationMessage('Notification message is required.');
+                return false;
+            }
+            const type = document.getElementById('jn-type').value;
+            return {
+                recipient_target: document.getElementById('jn-recipient').value,
+                update_type: type,
+                subject: document.getElementById('jn-subject').value.trim(),
+                message: msg,
+                hearing_date: type === 'Hearing Date' ? document.getElementById('jn-date').value : null,
+                hearing_time: type === 'Hearing Date' ? document.getElementById('jn-time').value : null,
+                courtroom: type === 'Hearing Date' ? document.getElementById('jn-courtroom').value.trim() : null
+            };
+        }
+    });
+
+    if (!formValues) return;
+
+    try {
+        const res = await apiRequest(`/api/judge/case/${currentComplaintId}/notify`, {
+            method: 'POST',
+            body: JSON.stringify(formValues)
+        });
+        showToast(res.message || 'Notification sent (in-app & email)!');
+        await openDetailsInspector(currentComplaintId);
+        await refreshDashboardData(true);
+    } catch (err) {
+        showToast(err.message || 'Failed to send notification.', true);
+    }
+}
+
+async function openJudgeStatusModal() {
+    if (!currentComplaintId) return;
+
+    const { value: status } = await Swal.fire({
+        title: '🔐 Update Case Status',
+        html:
+            '<p style="font-size:0.86rem; color:#475569; margin-bottom:10px;">Select the new case status. Marking a case as <strong>Closed</strong> or <strong>Completed</strong> permanently locks further edits, messaging, and notifications on this case.</p>' +
+            '<select id="js-status" class="swal2-input" style="width:100%; margin:0;">' +
+            '  <option value="Under Review">Under Review</option>' +
+            '  <option value="In Progress">In Progress</option>' +
+            '  <option value="Scheduled">Scheduled</option>' +
+            '  <option value="Judgment Awaited">Judgment Awaited</option>' +
+            '  <option value="Resolved">Resolved</option>' +
+            '  <option value="Completed">Completed (Locks Case)</option>' +
+            '  <option value="Closed">Closed (Locks Case)</option>' +
+            '</select>',
+        showCancelButton: true,
+        confirmButtonText: 'Update Status',
+        preConfirm: () => document.getElementById('js-status').value
+    });
+
+    if (!status) return;
+
+    try {
+        const res = await apiRequest(`/api/judge/case/${currentComplaintId}/status`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status })
+        });
+        showToast(res.message || `Case status updated to ${status}.`);
+        await openDetailsInspector(currentComplaintId);
+        await refreshDashboardData(true);
+    } catch (err) {
+        showToast(err.message || 'Failed to update status.', true);
+    }
+}
+
+// ==========================================
+// User Profile Modal (with Strict Validation)
+// ==========================================
+async function openProfileModal() {
+    try {
+        const profile = await apiRequest('/api/auth/profile');
+        const { value: formValues } = await Swal.fire({
+            title: '👤 My Profile Settings',
+            width: '480px',
+            html:
+                '<div id="dash-profile-form" style="text-align:left; font-size:0.85rem;">' +
+                '  <label style="font-weight:600; display:block; margin-bottom:3px;">Full Name (Letters &amp; Spaces Only)</label>' +
+                '  <input id="prof-full-name" type="text" data-validate="person-name" data-label="Full Name" required class="swal2-input" style="margin:0 0 10px; width:100%;" value="' + escapeHTML(profile.full_name || '') + '" placeholder="e.g. Abebe Kebede">' +
+                '  <label style="font-weight:600; display:block; margin-bottom:3px;">Email Address</label>' +
+                '  <input id="prof-email" type="email" data-validate="email" data-label="Email" required class="swal2-input" style="margin:0 0 10px; width:100%;" value="' + escapeHTML(profile.email || '') + '">' +
+                '  <label style="font-weight:600; display:block; margin-bottom:3px;">Ethiopian Phone (10 digits: 09... or 07...)</label>' +
+                '  <input id="prof-phone" type="tel" data-validate="eth-phone" data-label="Ethiopian Phone" maxlength="10" required class="swal2-input" style="margin:0 0 10px; width:100%;" value="' + escapeHTML(profile.phone || '') + '" placeholder="0911223344">' +
+                '  <div style="display:grid; grid-template-columns:1.5fr 1fr; gap:8px;">' +
+                '    <div>' +
+                '      <label style="font-weight:600; display:block; margin-bottom:3px;">National ID # (Digits Only)</label>' +
+                '      <input id="prof-nid" type="text" data-validate="numeric" data-label="National ID Number" maxlength="20" class="swal2-input" style="margin:0; width:100%;" value="' + escapeHTML(profile.national_id_number || '') + '" placeholder="Digits only">' +
+                '    </div>' +
+                '    <div>' +
+                '      <label style="font-weight:600; display:block; margin-bottom:3px;">Age (18+)</label>' +
+                '      <input id="prof-age" type="text" data-validate="numeric" data-min="18" data-max="120" data-label="Age" maxlength="3" class="swal2-input" style="margin:0; width:100%;" value="' + escapeHTML(profile.age ? String(profile.age) : '') + '" placeholder="e.g. 30">' +
+                '    </div>' +
+                '  </div>' +
+                '</div>',
+            showCancelButton: true,
+            confirmButtonText: 'Save Profile',
+            didOpen: () => {
+                if (window.StrictValidator) window.StrictValidator.attachAll(Swal.getHtmlContainer());
+            },
+            preConfirm: () => {
+                if (window.StrictValidator) {
+                    const check = window.StrictValidator.validateContainer(Swal.getHtmlContainer());
+                    if (!check.isValid) {
+                        Swal.showValidationMessage(check.error);
+                        return false;
+                    }
+                }
+                return {
+                    full_name: document.getElementById('prof-full-name').value.trim(),
+                    email: document.getElementById('prof-email').value.trim(),
+                    phone: document.getElementById('prof-phone').value.trim(),
+                    national_id_number: document.getElementById('prof-nid').value.trim(),
+                    age: document.getElementById('prof-age').value.trim()
+                };
+            }
+        });
+
+        if (!formValues) return;
+
+        const res = await apiRequest('/api/auth/profile', {
+            method: 'PUT',
+            body: JSON.stringify(formValues)
+        });
+        if (res.user) currentUser = { ...currentUser, ...res.user };
+        showToast(res.message || 'Profile updated successfully!');
+    } catch (err) {
+        showToast(err.message || 'Failed to update profile.', true);
+    }
 }

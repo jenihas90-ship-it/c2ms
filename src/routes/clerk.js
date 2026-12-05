@@ -3,6 +3,7 @@ const router = express.Router();
 const db = require('../db');
 const requireRole = require('../middleware/roleCheck');
 const notifications = require('../notifications');
+const validators = require('../validators');
 
 // POST /api/clerk/serve
 // Clerk officially serves the complaint to the respondent
@@ -11,6 +12,12 @@ router.post('/serve', requireRole(['CLERK', 'ADMIN']), async (req, res) => {
     if (!complaint_id) return res.status(400).json({ error: 'Complaint ID required.' });
 
     try {
+        const existing = await db.get('SELECT id, status FROM complaints WHERE id = ?', [complaint_id]);
+        if (!existing) return res.status(404).json({ error: 'Complaint not found.' });
+        if (['Closed', 'Completed'].includes(existing.status)) {
+            return res.status(403).json({ error: `Case is "${existing.status}" and locked against modifications.` });
+        }
+
         await db.run('UPDATE complaints SET is_served = 1, status = \'In Progress\' WHERE id = ?', [complaint_id]);
 
         // Sync served state to Vercel Blob so it persists across cold starts
@@ -44,6 +51,12 @@ router.post('/verify', requireRole(['CLERK']), async (req, res) => {
         return res.status(400).json({ error: 'Complaint ID is required' });
     }
     try {
+        const existing = await db.get('SELECT id, status FROM complaints WHERE id = ?', [complaint_id]);
+        if (!existing) return res.status(404).json({ error: 'Complaint not found.' });
+        if (['Closed', 'Completed'].includes(existing.status)) {
+            return res.status(403).json({ error: `Case is "${existing.status}" and locked against modifications.` });
+        }
+
         const updates = [];
         const params = [];
         if (status) { updates.push('status = ?'); params.push(status); }
@@ -89,12 +102,26 @@ router.post('/schedule', requireRole(['CLERK', 'JUDGE']), async (req, res) => {
     if (!complaint_id || !session_date || !hearing_type) {
         return res.status(400).json({ error: 'Missing required scheduling fields.' });
     }
+    if (judge_name) {
+        const nameCheck = validators.validatePersonName(judge_name, { required: false, fieldName: 'Judge name' });
+        if (!nameCheck.valid) return res.status(400).json({ error: nameCheck.error });
+    }
     try {
+        const existing = await db.get('SELECT id, status FROM complaints WHERE id = ?', [complaint_id]);
+        if (!existing) return res.status(404).json({ error: 'Complaint not found.' });
+        if (['Closed', 'Completed'].includes(existing.status)) {
+            return res.status(403).json({ error: `Case is "${existing.status}" and locked against scheduling.` });
+        }
+
         const result = await db.run(
             `INSERT INTO court_sessions (complaint_id, session_number, judge_name, session_date, session_time, courtroom, hearing_type) 
              VALUES (?, ?, ?, ?, ?, ?, ?)`,
             [complaint_id, session_number || 1, judge_name || '', session_date, session_time || '', courtroom || '', hearing_type]
         );
+        const createdSession = await db.get('SELECT * FROM court_sessions WHERE id = ?', [result.id]);
+        if (createdSession) {
+            await db.syncSessionToBlob(createdSession).catch(() => { });
+        }
 
         // Notify respondent of the newly scheduled hearing via Gmail/Telegram/in-app
         try {

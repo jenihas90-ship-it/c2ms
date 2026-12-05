@@ -5,6 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const db = require('../db');
 const notifications = require('../notifications');
+const validators = require('../validators');
 const { requireLogin } = require('../middleware/auth');
 const requireRole = require('../middleware/roleCheck');
 
@@ -48,8 +49,8 @@ const uploadFieldsMiddleware = (req, res, next) => {
 router.post('/', requireLogin, uploadFieldsMiddleware, async (req, res) => {
     const {
         title, category, court_name, court_address, case_number, hearing_date, complainant_name, respondent_name, complainant_address, description,
-        complainant_phone, complainant_country, complainant_region, complainant_woreda, complainant_kebele, complainant_language,
-        respondent_phone, respondent_email, respondent_country, respondent_region, respondent_woreda, respondent_kebele, respondent_language,
+        complainant_phone, complainant_country, complainant_region, complainant_woreda, complainant_kebele, complainant_nid_number, complainant_age, complainant_language,
+        respondent_phone, respondent_email, respondent_country, respondent_region, respondent_woreda, respondent_kebele, respondent_nid_number, respondent_language,
         court_fee_method
     } = req.body;
 
@@ -57,12 +58,52 @@ router.post('/', requireLogin, uploadFieldsMiddleware, async (req, res) => {
         return res.status(400).json({ error: 'Title, category, court name, court address, and description are required fields.' });
     }
 
-    // Validate fields
+    // Strict input type validations
+    const fieldErrors = {};
     const validCategories = ['Civil', 'Criminal', 'Family', 'Property', 'Labor', 'Administrative', 'Other'];
     const priority = 'Medium'; // Default priority for citizen-filed complaints
 
     if (!validCategories.includes(category)) {
         return res.status(400).json({ error: 'Invalid category. Allowed: ' + validCategories.join(', ') });
+    }
+
+    const compNameCheck = validators.validatePersonName(complainant_name, { required: false, fieldName: 'Complainant full name' });
+    if (!compNameCheck.valid) fieldErrors.complainant_name = compNameCheck.error;
+
+    const respNameCheck = validators.validatePersonName(respondent_name, { required: false, fieldName: 'Respondent full name' });
+    if (!respNameCheck.valid) fieldErrors.respondent_name = respNameCheck.error;
+
+    const compPhoneCheck = validators.validateEthiopianPhone(complainant_phone, { required: false, fieldName: 'Complainant phone number' });
+    if (!compPhoneCheck.valid) fieldErrors.complainant_phone = compPhoneCheck.error;
+
+    const respPhoneCheck = validators.validateEthiopianPhone(respondent_phone, { required: false, fieldName: 'Respondent phone number' });
+    if (!respPhoneCheck.valid) fieldErrors.respondent_phone = respPhoneCheck.error;
+
+    const respEmailCheck = validators.validateEmail(respondent_email, { required: false, fieldName: 'Respondent email' });
+    if (!respEmailCheck.valid) fieldErrors.respondent_email = respEmailCheck.error;
+
+    if (case_number && String(case_number).trim() !== '' && String(case_number).trim() !== 'Pending Assignment') {
+        const caseNumCheck = validators.validateNumericOnly(case_number, { required: false, fieldName: 'Case ID / Number' });
+        if (!caseNumCheck.valid) fieldErrors.case_number = caseNumCheck.error;
+    }
+
+    const compKebeleCheck = validators.validateNumericOnly(complainant_kebele, { required: false, fieldName: 'Complainant Kebele number' });
+    if (!compKebeleCheck.valid) fieldErrors.complainant_kebele = compKebeleCheck.error;
+
+    const respKebeleCheck = validators.validateNumericOnly(respondent_kebele, { required: false, fieldName: 'Respondent Kebele number' });
+    if (!respKebeleCheck.valid) fieldErrors.respondent_kebele = respKebeleCheck.error;
+
+    const compNidCheck = validators.validateNumericOnly(complainant_nid_number, { required: false, fieldName: 'Complainant National ID number' });
+    if (!compNidCheck.valid) fieldErrors.complainant_nid_number = compNidCheck.error;
+
+    const respNidCheck = validators.validateNumericOnly(respondent_nid_number, { required: false, fieldName: 'Respondent National ID number' });
+    if (!respNidCheck.valid) fieldErrors.respondent_nid_number = respNidCheck.error;
+
+    const compAgeCheck = validators.validateNumericOnly(complainant_age, { required: false, fieldName: 'Complainant age', min: 18, max: 120 });
+    if (!compAgeCheck.valid) fieldErrors.complainant_age = compAgeCheck.error;
+
+    if (Object.keys(fieldErrors).length > 0) {
+        return res.status(400).json({ error: Object.values(fieldErrors)[0], fieldErrors });
     }
 
     const userId = req.session.userId;
@@ -98,21 +139,23 @@ router.post('/', requireLogin, uploadFieldsMiddleware, async (req, res) => {
             }
         }
     }
-    const parties = `Complainant: ${complainant_name || 'N/A'}, Respondent: ${respondent_name || 'N/A'}`;
+    const cleanCompName = compNameCheck.value || complainant_name || null;
+    const cleanRespName = respNameCheck.value || respondent_name || null;
+    const parties = `Complainant: ${cleanCompName || 'N/A'}, Respondent: ${cleanRespName || 'N/A'}`;
 
     try {
         const result = await db.run(
             `INSERT INTO complaints (
                 user_id, title, category, court_name, court_address, case_number, hearing_date, plaintiff_name, defendant_name, parties, description, priority, status, attachment_path,
-                complainant_phone, complainant_country, complainant_region, complainant_woreda, complainant_kebele, complainant_language, complainant_national_id,
-                respondent_phone, respondent_email, respondent_country, respondent_region, respondent_woreda, respondent_kebele, respondent_language,
+                complainant_phone, complainant_country, complainant_region, complainant_woreda, complainant_kebele, complainant_nid_number, complainant_age, complainant_language, complainant_national_id,
+                respondent_phone, respondent_email, respondent_country, respondent_region, respondent_woreda, respondent_kebele, respondent_nid_number, respondent_language,
                 court_fee_method, court_fee_receipt
             ) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Filed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Filed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
-                userId, title, category, court_name, court_address, case_number || 'Pending Assignment', hearing_date || null, complainant_name || null, respondent_name || null, parties || null, description, priority, attachmentPath || null,
-                complainant_phone || null, complainant_country || null, complainant_region || null, complainant_woreda || null, complainant_kebele || null, complainant_language || null, nationalIdPath || null,
-                respondent_phone || null, respondent_email || null, respondent_country || null, respondent_region || null, respondent_woreda || null, respondent_kebele || null, respondent_language || null,
+                userId, title, category, court_name, court_address, (case_number && String(case_number).trim()) || 'Pending Assignment', hearing_date || null, cleanCompName, cleanRespName, parties || null, description, priority, attachmentPath || null,
+                compPhoneCheck.value || null, complainant_country || null, complainant_region || null, complainant_woreda || null, compKebeleCheck.value || null, compNidCheck.value || null, compAgeCheck.value ? Number(compAgeCheck.value) : null, complainant_language || null, nationalIdPath || null,
+                respPhoneCheck.value || null, respEmailCheck.value || null, respondent_country || null, respondent_region || null, respondent_woreda || null, respKebeleCheck.value || null, respNidCheck.value || null, respondent_language || null,
                 court_fee_method || null, feeReceiptPath || null
             ]
         );
@@ -436,6 +479,34 @@ router.get('/:id/respondent_fee_receipt', requireLogin, async (req, res) => {
     }
 });
 
+// Serve respondent uploaded response attachment file
+router.get('/:id/respondent_attachment', requireLogin, async (req, res) => {
+    const complaintId = req.params.id;
+    try {
+        const complaint = await db.get('SELECT respondent_attachment, respondent_attachment_name FROM complaints WHERE id = ?', [complaintId]);
+        let dataUri = complaint && complaint.respondent_attachment ? complaint.respondent_attachment : null;
+
+        if (!dataUri && db.getAttachmentBlob) {
+            const blobData = await db.getAttachmentBlob(complaintId, 'respondent_attachment');
+            if (blobData && blobData.dataUri) dataUri = blobData.dataUri;
+        }
+
+        if (!dataUri) return res.status(404).json({ error: 'No respondent response attachment available.' });
+
+        if (dataUri.startsWith('data:')) {
+            const arr = dataUri.split(',');
+            const mimeMatch = arr[0].match(/:(.*?);/);
+            if (mimeMatch && arr[1]) {
+                res.setHeader('Content-Type', mimeMatch[1]);
+                return res.send(Buffer.from(arr[1], 'base64'));
+            }
+        }
+        res.status(404).json({ error: 'Invalid attachment type.' });
+    } catch (err) {
+        res.status(500).json({ error: 'Internal Server Error.' });
+    }
+});
+
 // Post Remark (Comment) inside complaint
 router.post('/:id/remarks', requireLogin, async (req, res) => {
     const complaintId = req.params.id;
@@ -449,9 +520,13 @@ router.post('/:id/remarks', requireLogin, async (req, res) => {
 
     try {
         // Check if complaint exists and user is authorized to comment
-        const complaint = await db.get('SELECT user_id FROM complaints WHERE id = ?', [complaintId]);
+        const complaint = await db.get('SELECT user_id, status FROM complaints WHERE id = ?', [complaintId]);
         if (!complaint) {
             return res.status(404).json({ error: 'Complaint not found.' });
+        }
+
+        if (['Closed', 'Completed'].includes(complaint.status)) {
+            return res.status(403).json({ error: `Case is marked as "${complaint.status}". Messaging and further edits are locked.` });
         }
 
         const isStaff = ['ADMIN', 'CLERK', 'JUDGE'].includes(role?.toUpperCase());
@@ -474,6 +549,10 @@ router.post('/:id/remarks', requireLogin, async (req, res) => {
             [result.id]
         );
 
+        if (newRemark) {
+            await db.syncRemarkToBlob(newRemark).catch(() => { });
+        }
+
         // Send notification email for new chat remark (await for Vercel)
         await notifications.notifyRemarkAdded(complaintId, remark.trim(), userId).catch(err => console.error('notifyRemarkAdded failed', err));
 
@@ -494,16 +573,20 @@ router.patch('/:id/status', requireRole(['ADMIN', 'CLERK']), async (req, res) =>
     const role = req.session.role;
 
     try {
-        const complaint = await db.get('SELECT id FROM complaints WHERE id = ?', [complaintId]);
+        const complaint = await db.get('SELECT id, status FROM complaints WHERE id = ?', [complaintId]);
         if (!complaint) {
             return res.status(404).json({ error: 'Complaint not found.' });
+        }
+
+        if (['Closed', 'Completed'].includes(complaint.status)) {
+            return res.status(403).json({ error: `Case is already "${complaint.status}" and locked against further changes.` });
         }
 
         const updates = [];
         const params = [];
 
         if (status) {
-            let validStatuses = ['Filed', 'Pending', 'In Progress', 'Under Review', 'Scheduled', 'Resolved', 'Rejected', 'Closed'];
+            let validStatuses = ['Filed', 'Pending', 'In Progress', 'Under Review', 'Scheduled', 'Resolved', 'Rejected', 'Closed', 'Completed'];
             if (role?.toUpperCase() === 'CLERK') {
                 validStatuses = ['Pending', 'Under Review', 'Scheduled', 'Rejected'];
             }
@@ -512,7 +595,7 @@ router.patch('/:id/status', requireRole(['ADMIN', 'CLERK']), async (req, res) =>
             }
 
             // Prevent resolving/closing if respondent hasn't replied yet
-            if (status === 'Resolved' || status === 'Closed') {
+            if (status === 'Resolved' || status === 'Closed' || status === 'Completed') {
                 const respondentReply = await db.get(`
                     SELECT r.id 
                     FROM remarks r
@@ -582,6 +665,17 @@ router.patch('/:id', requireLogin, async (req, res) => {
         const complaint = await db.get('SELECT id, user_id, status FROM complaints WHERE id = ?', [complaintId]);
         if (!complaint) {
             return res.status(404).json({ error: 'Complaint not found.' });
+        }
+
+        if (['Closed', 'Completed'].includes(complaint.status)) {
+            return res.status(403).json({ error: `Case is marked as "${complaint.status}". Further edits are locked.` });
+        }
+
+        if (case_number && String(case_number).trim() !== '' && String(case_number).trim() !== 'Pending Assignment') {
+            const caseNumCheck = validators.validateNumericOnly(case_number, { required: false, fieldName: 'Case ID / Number' });
+            if (!caseNumCheck.valid) {
+                return res.status(400).json({ error: caseNumCheck.error });
+            }
         }
 
         // RBAC logic to determine if the user can edit this complaint
