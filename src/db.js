@@ -1722,6 +1722,7 @@ async function getAllComplaintsFromBlob(filters = {}) {
 
       return result;
     } catch (e) {
+      if (e && e.code === 'BLOB_STORE_SUSPENDED') throw e;
       console.warn('[Blob] getAllComplaintsFromBlob failed, falling back to SQLite:', e.message);
       // Fall through to SQLite fallback below
     }
