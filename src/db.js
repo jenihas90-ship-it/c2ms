@@ -7,8 +7,26 @@ const { put, list } = require('@vercel/blob');
 let db = null;
 let SQL = null;
 let DB_FILE = null;
+let schemaInitialized = false;
 let pauseBackup = false; // Guards against blob uploads during DB initialisation
 let detectedBlobAccess = 'private'; // Live store is confirmed private; auto-adapts if public
+
+function isSqlOomError(err) {
+  const msg = (err && err.message) ? String(err.message) : String(err || '');
+  return /Aborted\(|\bOOM\b|out of memory|Cannot enlarge memory/i.test(msg);
+}
+
+function resetCorruptedDb() {
+  try { if (db && typeof db.close === 'function') db.close(); } catch (_) { }
+  db = null;
+  SQL = null;
+  schemaInitialized = false;
+  lastRehydrateTime = -Infinity;
+  lastUsersRehydrateTime = -Infinity;
+  if (DB_FILE && fs.existsSync(DB_FILE)) {
+    try { fs.unlinkSync(DB_FILE); } catch (_) { }
+  }
+}
 
 /**
  * Fetches a URL with up to `retries` attempts (default 4), waiting `delayMs` between each.
@@ -419,7 +437,10 @@ function ensureSchema(database) {
 // Initialize sql.js and create in-memory/tmp database
 async function getDb() {
   if (db) {
-    ensureSchema(db);
+    if (!schemaInitialized) {
+      ensureSchema(db);
+      schemaInitialized = true;
+    }
     return db;
   }
 
@@ -434,30 +455,21 @@ async function getDb() {
   }
 
   if (!SQL) {
-    // Use the ASM.js build (pure JavaScript, no WASM file needed)
-    const initSqlJs = require('sql.js/dist/sql-asm.js');
+    // Use the memory-growth ASM.js build so SQLite can dynamically grow beyond 21 MB without Aborted(OOM)
+    const initSqlJs = require('sql.js/dist/sql-asm-memory-growth.js');
     SQL = await initSqlJs();
   }
 
-  // ── IMPORTANT: Do NOT restore cms_vercel.sqlite from Vercel Blob on serverless workers.
-  // The SQLite binary blob grows large over time (base64 attachments etc.) and loading it
-  // into sql.js (WASM) triggers an Aborted(OOM) that is unrecoverable — it bypasses all
-  // JS try/catch and crashes the entire worker process.
-  // Complaint data is already persisted via cms_complaints.json (JSON blob) which does NOT
-  // go through sql.js at all. Auth data (users) is re-seeded by initDatabase() on each
-  // cold start, so workers are fully functional without the SQLite blob restore.
-  console.log('[Persistence] SQLite blob restore DISABLED on Vercel to prevent OOM. Using cms_complaints.json as authoritative store.');
-  // (no blob restore — start with a fresh in-memory db every cold start)
+  console.log('[Persistence] Using sql-asm-memory-growth; authoritative data backed by Vercel Blob.');
 
-  // Load from /tmp only if the file is small enough to not OOM the WASM runtime.
-  // sql.js allocates a heap proportional to the DB file size; files >20 MB reliably OOM
-  // Vercel's 1792 MB serverless function. Treat large files as stale/corrupt and start fresh.
-  const MAX_SAFE_SQLITE_BYTES = 20 * 1024 * 1024; // 20 MB
+  const MAX_SAFE_SQLITE_BYTES = (process.env.VERCEL || process.env.NOW_REGION)
+    ? 8 * 1024 * 1024
+    : 50 * 1024 * 1024;
   try {
     if (fs.existsSync(DB_FILE)) {
       const stat = fs.statSync(DB_FILE);
       if (stat.size > MAX_SAFE_SQLITE_BYTES) {
-        console.warn(`[Persistence] /tmp SQLite file is ${Math.round(stat.size / 1024 / 1024)} MB — too large for sql.js WASM heap. Deleting and starting fresh to prevent OOM.`);
+        console.warn(`[Persistence] /tmp SQLite file is ${Math.round(stat.size / 1024 / 1024)} MB — deleting oversized cache and starting fresh.`);
         try { fs.unlinkSync(DB_FILE); } catch (_) { }
       } else {
         try {
@@ -465,6 +477,7 @@ async function getDb() {
           db = new SQL.Database(fileBuffer);
           console.log('Loaded database from ' + DB_FILE + ' (' + Math.round(stat.size / 1024) + ' KB)');
           ensureSchema(db);
+          schemaInitialized = true;
           return db;
         } catch (e) {
           console.error('Failed to load existing tmp DB, starting fresh.', e.message);
@@ -478,11 +491,12 @@ async function getDb() {
 
   db = new SQL.Database();
   ensureSchema(db);
+  schemaInitialized = true;
   return db;
 }
 
 // Run query (INSERT, UPDATE, DELETE, CREATE)
-async function run(sql, params = []) {
+async function run(sql, params = [], _retryCount = 0) {
   const database = await getDb();
 
   // CRITICAL: If we are about to INSERT into the complaints table, rehydrate first.
@@ -544,11 +558,19 @@ async function run(sql, params = []) {
         fs.writeFileSync(DB_FILE, buffer);
       } catch (err) {
         console.warn('Could not write DB to /tmp:', err.message);
+        if (isSqlOomError(err)) {
+          resetCorruptedDb();
+        }
       }
     }
 
     return { id, changes };
   } catch (err) {
+    if (_retryCount < 1 && isSqlOomError(err)) {
+      console.warn('[db.run] Detected sql.js OOM, resetting DB runtime and retrying once:', err.message);
+      resetCorruptedDb();
+      return run(sql, params, _retryCount + 1);
+    }
     throw err;
   }
 }
@@ -639,78 +661,96 @@ async function ensureComplaintsRehydrated(database, force = false) {
 }
 
 // Get single row
-async function get(sql, params = []) {
-  const database = await getDb();
-  const lower = sql.toLowerCase();
-  if (lower.includes('complaints')) {
-    await ensureComplaintsRehydrated(database);
+async function get(sql, params = [], _retryCount = 0) {
+  try {
+    const database = await getDb();
+    const lower = sql.toLowerCase();
+    if (lower.includes('complaints')) {
+      await ensureComplaintsRehydrated(database);
+    }
+    if (lower.includes('users')) {
+      await ensureUsersRehydrated(database);
+    }
+    if (lower.includes('remarks')) {
+      await ensureRemarksRehydrated(database);
+    }
+    if (lower.includes('in_app_notifications')) {
+      await ensureNotificationsRehydrated(database);
+    }
+    if (lower.includes('case_orders')) {
+      await ensureOrdersRehydrated(database);
+    }
+    if (lower.includes('court_sessions')) {
+      await ensureSessionsRehydrated(database);
+    }
+    const stmt = database.prepare(sql);
+    stmt.bind(params);
+    let row = null;
+    if (stmt.step()) {
+      const columns = stmt.getColumnNames();
+      const values = stmt.get();
+      row = {};
+      columns.forEach((col, i) => {
+        row[col] = values[i];
+      });
+    }
+    stmt.free();
+    return row;
+  } catch (err) {
+    if (_retryCount < 1 && isSqlOomError(err)) {
+      console.warn('[db.get] Detected sql.js OOM, resetting DB runtime and retrying once:', err.message);
+      resetCorruptedDb();
+      return get(sql, params, _retryCount + 1);
+    }
+    throw err;
   }
-  if (lower.includes('users')) {
-    await ensureUsersRehydrated(database);
-  }
-  if (lower.includes('remarks')) {
-    await ensureRemarksRehydrated(database);
-  }
-  if (lower.includes('in_app_notifications')) {
-    await ensureNotificationsRehydrated(database);
-  }
-  if (lower.includes('case_orders')) {
-    await ensureOrdersRehydrated(database);
-  }
-  if (lower.includes('court_sessions')) {
-    await ensureSessionsRehydrated(database);
-  }
-  const stmt = database.prepare(sql);
-  stmt.bind(params);
-  let row = null;
-  if (stmt.step()) {
-    const columns = stmt.getColumnNames();
-    const values = stmt.get();
-    row = {};
-    columns.forEach((col, i) => {
-      row[col] = values[i];
-    });
-  }
-  stmt.free();
-  return row;
 }
 
 // Get all rows
-async function all(sql, params = []) {
-  const database = await getDb();
-  const lower = sql.toLowerCase();
-  if (lower.includes('complaints')) {
-    await ensureComplaintsRehydrated(database);
+async function all(sql, params = [], _retryCount = 0) {
+  try {
+    const database = await getDb();
+    const lower = sql.toLowerCase();
+    if (lower.includes('complaints')) {
+      await ensureComplaintsRehydrated(database);
+    }
+    if (lower.includes('users')) {
+      await ensureUsersRehydrated(database);
+    }
+    if (lower.includes('remarks')) {
+      await ensureRemarksRehydrated(database);
+    }
+    if (lower.includes('in_app_notifications')) {
+      await ensureNotificationsRehydrated(database);
+    }
+    if (lower.includes('case_orders')) {
+      await ensureOrdersRehydrated(database);
+    }
+    if (lower.includes('court_sessions')) {
+      await ensureSessionsRehydrated(database);
+    }
+    const stmt = database.prepare(sql);
+    stmt.bind(params);
+    const rows = [];
+    while (stmt.step()) {
+      const columns = stmt.getColumnNames();
+      const values = stmt.get();
+      const row = {};
+      columns.forEach((col, i) => {
+        row[col] = values[i];
+      });
+      rows.push(row);
+    }
+    stmt.free();
+    return rows;
+  } catch (err) {
+    if (_retryCount < 1 && isSqlOomError(err)) {
+      console.warn('[db.all] Detected sql.js OOM, resetting DB runtime and retrying once:', err.message);
+      resetCorruptedDb();
+      return all(sql, params, _retryCount + 1);
+    }
+    throw err;
   }
-  if (lower.includes('users')) {
-    await ensureUsersRehydrated(database);
-  }
-  if (lower.includes('remarks')) {
-    await ensureRemarksRehydrated(database);
-  }
-  if (lower.includes('in_app_notifications')) {
-    await ensureNotificationsRehydrated(database);
-  }
-  if (lower.includes('case_orders')) {
-    await ensureOrdersRehydrated(database);
-  }
-  if (lower.includes('court_sessions')) {
-    await ensureSessionsRehydrated(database);
-  }
-  const stmt = database.prepare(sql);
-  stmt.bind(params);
-  const rows = [];
-  while (stmt.step()) {
-    const columns = stmt.getColumnNames();
-    const values = stmt.get();
-    const row = {};
-    columns.forEach((col, i) => {
-      row[col] = values[i];
-    });
-    rows.push(row);
-  }
-  stmt.free();
-  return rows;
 }
 
 // Manually trigger a backup to Vercel Blob
