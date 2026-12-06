@@ -36,28 +36,13 @@ function toIntlPhone(phone) {
 
 function isRespondentMatched(complaint, user) {
     if (!complaint || !user) return false;
-    if (complaint.respondent_user_id && Number(complaint.respondent_user_id) === Number(user.id)) return true;
-
-    const userEmail = (user.email || '').trim().toLowerCase();
-    const compEmail = (complaint.respondent_email || '').trim().toLowerCase();
-    if (userEmail && compEmail && userEmail === compEmail) return true;
-
-    const userNid = (user.national_id_number || '').trim();
-    const compNid = (complaint.respondent_nid_number || '').trim();
-    if (userNid && compNid && userNid === compNid) return true;
-
-    const userPhones = [user.phone, user.username]
-        .filter(Boolean)
-        .flatMap(p => [String(p).trim(), normalizePhone(p), toIntlPhone(p)])
-        .filter(Boolean);
-    const compPhoneRaw = (complaint.respondent_phone || '').trim();
-    const compPhoneLocal = normalizePhone(compPhoneRaw);
-    const compPhoneIntl = toIntlPhone(compPhoneRaw);
-    if (compPhoneRaw && (userPhones.includes(compPhoneRaw) || userPhones.includes(compPhoneLocal) || userPhones.includes(compPhoneIntl))) {
-        return true;
-    }
-
-    return false;
+    return db.isRespondentPartyMatch(complaint, {
+        userId: user.id,
+        userEmail: user.email,
+        userPhone: user.phone,
+        userNid: user.national_id_number,
+        username: user.username
+    });
 }
 
 /**
@@ -69,9 +54,20 @@ router.get('/cases', requireRespondent, async (req, res) => {
         const user = await db.get('SELECT id, email, username, phone, national_id_number FROM users WHERE id = ?', [req.session.userId]);
         if (!user) return res.status(404).json({ error: 'User not found.' });
 
-        // Fetch verified complaints matching this respondent
-        const allCases = await db.getAllComplaintsFromBlob({ userId: user.id, userEmail: user.email, role: 'RESPONDENT' });
-        const matched = (allCases || []).filter(c => c.status !== 'Deleted' && !['Pending Clerk Review', 'Submitted'].includes(c.status) && isRespondentMatched(c, user));
+        // Fetch verified complaints matching this respondent (by email, normalized 10-digit phone, ID, or user ID)
+        const allCases = await db.getAllComplaintsFromBlob({
+            userId: user.id,
+            userEmail: user.email,
+            userPhone: user.phone,
+            userNid: user.national_id_number,
+            username: user.username,
+            role: 'RESPONDENT'
+        });
+        const matched = (allCases || []).filter(c =>
+            c.status !== 'Deleted' &&
+            !['Pending Clerk Review', 'Submitted', 'Rejected'].includes(c.status) &&
+            isRespondentMatched(c, user)
+        );
 
         res.json({ cases: matched, respondentEmail: user.email });
     } catch (err) {
@@ -378,28 +374,66 @@ router.get('/notifications', requireRespondent, async (req, res) => {
         const user = await db.get('SELECT id, email, username, phone, national_id_number FROM users WHERE id = ?', [req.session.userId]);
         if (!user) return res.status(404).json({ error: 'User not found.' });
 
-        const allCases = await db.getAllComplaintsFromBlob({});
-        const cases = (allCases || []).filter(c => c.status !== 'Deleted' && isRespondentMatched(c, user));
+        const allCases = await db.getAllComplaintsFromBlob({
+            userId: user.id,
+            userEmail: user.email,
+            userPhone: user.phone,
+            userNid: user.national_id_number,
+            username: user.username,
+            role: 'RESPONDENT'
+        });
+        const cases = (allCases || []).filter(c =>
+            c.status !== 'Deleted' &&
+            !['Pending Clerk Review', 'Submitted', 'Rejected'].includes(c.status) &&
+            isRespondentMatched(c, user)
+        );
+        const matchedCaseIds = new Set(cases.map(c => Number(c.id)));
+        const emailNorm = (user.email || '').trim().toLowerCase();
 
-        const inAppNotifications = await db.all(
-            `SELECT * FROM in_app_notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`,
-            [user.id]
+        const rawInApp = await db.all(
+            `SELECT * FROM in_app_notifications
+             WHERE (
+               (? != '' AND LOWER(TRIM(COALESCE(recipient_email, ''))) = ?)
+               OR (
+                 (recipient_email IS NULL OR TRIM(recipient_email) = '')
+                 AND (recipient_id = ? OR user_id = ?)
+               )
+             )
+             ORDER BY created_at DESC
+             LIMIT 50`,
+            [emailNorm, emailNorm, user.id, user.id]
         ).catch(() => []);
+
+        const inAppNotifications = (rawInApp || [])
+            .filter(n => !n.complaint_id || matchedCaseIds.has(Number(n.complaint_id)))
+            .map(n => ({
+                ...n,
+                recipient_email: (n.recipient_email || emailNorm || '').trim().toLowerCase()
+            }));
 
         if (cases.length === 0) {
             return res.json({ notifications: [], servedNotices: [], inAppNotifications });
         }
 
-        const caseIds = cases.map(c => c.id);
+        const caseIds = cases.map(c => Number(c.id));
         const placeholders = caseIds.map(() => '?').join(',');
-        const smsLogs = await db.all(
-            `SELECT s.*, c.title as case_title, c.case_number
+        const rawSmsLogs = await db.all(
+            `SELECT s.*, c.title as case_title, c.case_number, c.respondent_email
              FROM sms_logs s
-             LEFT JOIN complaints c ON s.complaint_id = c.id
+             INNER JOIN complaints c ON s.complaint_id = c.id
              WHERE s.complaint_id IN (${placeholders})
              ORDER BY s.created_at DESC`,
             caseIds
         ).catch(() => []);
+        const userPhoneNorm = db.normalizePhone10(user.phone || user.username || '');
+        const smsLogs = (rawSmsLogs || []).filter(s => {
+            if (!matchedCaseIds.has(Number(s.complaint_id))) return false;
+            const rec = (s.recipient_phone || '').trim();
+            if (!rec) return true;
+            if (rec.includes('@')) return !emailNorm || rec.toLowerCase() === emailNorm;
+            const recPhone = db.normalizePhone10(rec);
+            return !userPhoneNorm || !recPhone || recPhone === userPhoneNorm;
+        });
 
         const servedNotices = cases.map(c => ({
             type: 'served',

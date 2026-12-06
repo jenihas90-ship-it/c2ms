@@ -132,52 +132,39 @@ async function notifyNewComplaint(complaintId) {
  * notification panel and stay visible until dismissed, ensuring staff never miss
  * a newly filed complaint regardless of Vercel worker isolation.
  */
-async function createInAppNotification(userId, message, complaintId = null) {
-  if (!userId || !message) return null;
+async function createInAppNotification(userId, message, complaintId = null, recipientEmail = null) {
+  if ((!userId && !recipientEmail) || !message) return null;
   try {
-    const res = await db.run(
-      `INSERT INTO in_app_notifications (user_id, message, complaint_id) VALUES (?, ?, ?)`,
-      [Number(userId), message, complaintId ? Number(complaintId) : null]
-    );
-    if (res && res.id && db.syncNotificationToBlob) {
-      await db.syncNotificationToBlob({
-        id: res.id,
-        user_id: Number(userId),
-        message,
-        complaint_id: complaintId ? Number(complaintId) : null,
-        is_read: 0,
-        created_at: new Date().toISOString()
-      }).catch(() => { });
+    let cleanEmail = recipientEmail ? String(recipientEmail).trim().toLowerCase() : '';
+    const cleanUserId = userId ? Number(userId) : null;
+    if (!cleanEmail && cleanUserId) {
+      const u = await db.get('SELECT email FROM users WHERE id = ?', [cleanUserId]).catch(() => null);
+      if (u && u.email) cleanEmail = String(u.email).trim().toLowerCase();
     }
+    const res = await db.run(
+      `INSERT INTO in_app_notifications (user_id, recipient_id, recipient_email, message, complaint_id) VALUES (?, ?, ?, ?, ?)`,
+      [cleanUserId, cleanUserId, cleanEmail || null, message, complaintId ? Number(complaintId) : null]
+    );
     return res.id;
   } catch (e) {
-    console.warn(`[InAppNotify] Could not insert notification for user #${userId}:`, e.message);
+    console.warn(`[InAppNotify] Could not insert notification for user #${userId || cleanEmail}:`, e.message);
     return null;
   }
 }
 
 async function findRespondentUsersForCase(c) {
   if (!c) return [];
-  const email = c.respondent_email ? String(c.respondent_email).trim().toLowerCase() : '';
-  const rawPhone = c.respondent_phone ? String(c.respondent_phone).trim().replace(/\s+/g, '') : '';
-  const localPhone = rawPhone.startsWith('+251') ? '0' + rawPhone.slice(4) : (rawPhone.startsWith('251') ? '0' + rawPhone.slice(3) : rawPhone);
-  const intlPhone = normalizePhone(rawPhone);
   try {
-    const rows = await db.all(
-      `SELECT id, username, email, role FROM users
-       WHERE LOWER(role) = 'respondent'
-       AND (
-         (? != '' AND LOWER(email) = ?)
-         OR (? != '' AND (phone = ? OR phone = ? OR username = ? OR username = ?))
-         OR (? IS NOT NULL AND id = ?)
-       )`,
-      [
-        email, email,
-        rawPhone, localPhone, intlPhone, localPhone, intlPhone,
-        c.respondent_user_id || null, c.respondent_user_id || -1
-      ]
+    const respondents = await db.all(
+      "SELECT id, username, email, phone, national_id_number, role FROM users WHERE LOWER(role) = 'respondent'"
     );
-    return rows || [];
+    return (respondents || []).filter(u => db.isRespondentPartyMatch(c, {
+      userId: u.id,
+      userEmail: u.email,
+      userPhone: u.phone,
+      userNid: u.national_id_number,
+      username: u.username
+    }));
   } catch (e) {
     return [];
   }
@@ -222,7 +209,7 @@ async function notifyStatusChange(complaintId, newStatus) {
       // Notify respondent (in-app + email)
       const respUsers = await findRespondentUsersForCase(c);
       for (const ru of respUsers) {
-        await createInAppNotification(ru.id, `⚖️ Case ${caseRef} ("${c.title}") status changed to: ${newStatus}`, c.id);
+        await createInAppNotification(ru.id, `⚖️ Case ${caseRef} ("${c.title}") status changed to: ${newStatus}`, c.id, ru.email);
       }
     }
     if (!isBeforeServe && c.respondent_email) {
@@ -271,7 +258,7 @@ async function notifyRemarkAdded(complaintId, remark, authorId) {
 
       const respUsers = await findRespondentUsersForCase(c);
       for (const ru of respUsers) {
-        await createInAppNotification(ru.id, `💬 New message from ${author.role} (${author.username}) on Case #${c.case_number || c.id}: ${excerpt}`, c.id);
+        await createInAppNotification(ru.id, `💬 New message from ${author.role} (${author.username}) on Case #${c.case_number || c.id}: ${excerpt}`, c.id, ru.email);
       }
       if (c.respondent_email) {
         const respText = `A staff member (${author.username}) has posted a new message on the case where you are named as respondent (${c.title}).\n\nLogin to the respondent portal to view:\n${PORTAL_URL}`;
@@ -303,7 +290,7 @@ async function notifyRemarkAdded(complaintId, remark, authorId) {
 
       const respUsers = await findRespondentUsersForCase(c);
       for (const ru of respUsers) {
-        await createInAppNotification(ru.id, `💬 Complainant message on Case #${c.case_number || c.id}: ${excerpt}`, c.id);
+        await createInAppNotification(ru.id, `💬 Complainant message on Case #${c.case_number || c.id}: ${excerpt}`, c.id, ru.email);
       }
       if (c.respondent_email) {
         const respText = `The complainant (${author.username}) has posted a new message on the case where you are named as respondent (${c.title}).\n\nLogin to the respondent portal to view:\n${PORTAL_URL}`;
@@ -330,10 +317,29 @@ async function notifyRespondentOfComplaint(complaintId) {
       return false;
     }
 
-    const caseRef = c.case_number || '#' + c.id;
+    const caseRef = c.case_number && c.case_number !== 'Pending Assignment' ? c.case_number : '#' + c.id;
     const courtName = c.court_name || 'the relevant court';
-    const respondentEmail = c.respondent_email ? String(c.respondent_email).trim() : null;
+    const respondentEmail = c.respondent_email ? String(c.respondent_email).trim().toLowerCase() : null;
     const respondentName = c.defendant_name || c.respondent_name || 'Respondent';
+
+    // Persist targeted in-app notification strictly scoped to this case's respondent
+    try {
+      const noticeMsg = `⚖️ Official Court Notice: Case ${caseRef} ("${c.title}") at ${courtName} has been verified by the Registry Clerk and served to you.`;
+      const respUsers = await findRespondentUsersForCase(c);
+      if (respUsers.length > 0) {
+        for (const ru of respUsers) {
+          await createInAppNotification(ru.id, noticeMsg, c.id, (ru.email || respondentEmail || '').trim().toLowerCase());
+        }
+        // Link respondent_user_id on complaint if not already set
+        if (!c.respondent_user_id && respUsers.length === 1) {
+          await db.run('UPDATE complaints SET respondent_user_id = ? WHERE id = ? AND respondent_user_id IS NULL', [respUsers[0].id, c.id]).catch(() => { });
+        }
+      } else if (respondentEmail) {
+        await createInAppNotification(null, noticeMsg, c.id, respondentEmail);
+      }
+    } catch (inAppErr) {
+      console.warn('[Serve InApp] Failed to create respondent notice record:', inAppErr.message);
+    }
 
     // ── PRIMARY: Gmail Email to Respondent ───────────────────────────────────
     if (respondentEmail && respondentEmail.includes('@')) {
@@ -621,7 +627,7 @@ async function notifyJudgeCaseUpdate(complaintId, {
     const dispatchTasks = [];
 
     if (notifyComplainant) {
-      await createInAppNotification(c.user_id, inAppSummary, c.id);
+      await createInAppNotification(c.user_id, inAppSummary, c.id, c.complainant_email || null);
       if (c.complainant_email && c.complainant_email.includes('@')) {
         const compHtml = `
           <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #ddd;border-radius:8px;overflow:hidden">
@@ -647,8 +653,12 @@ async function notifyJudgeCaseUpdate(complaintId, {
 
     if (notifyRespondent) {
       const respUsers = await findRespondentUsersForCase(c);
-      for (const ru of respUsers) {
-        await createInAppNotification(ru.id, inAppSummary, c.id);
+      if (respUsers.length > 0) {
+        for (const ru of respUsers) {
+          await createInAppNotification(ru.id, inAppSummary, c.id, ru.email || c.respondent_email || null);
+        }
+      } else if (c.respondent_email) {
+        await createInAppNotification(null, inAppSummary, c.id, c.respondent_email);
       }
       const respPortalLink = `${PORTAL_URL}?caseId=${c.id}`;
       if (c.respondent_email && c.respondent_email.includes('@')) {

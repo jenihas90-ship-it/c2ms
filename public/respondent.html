@@ -1410,6 +1410,25 @@
         let currentCaseId = null;
         let panelPollTimer = null;
 
+        function clearRespondentCaches() {
+            allCases = [];
+            currentCaseId = null;
+            try {
+                ['cms_user', 'user_role', 'cms_notifications', 'resp_notifications', 'cms_cases_cache'].forEach(k => {
+                    localStorage.removeItem(k);
+                    sessionStorage.removeItem(k);
+                });
+            } catch (_) { }
+            const nl = document.getElementById('notifications-list');
+            if (nl) nl.innerHTML = '';
+            const rc = document.getElementById('recent-cases-list');
+            if (rc) rc.innerHTML = '';
+            const ac = document.getElementById('all-cases-list');
+            if (ac) ac.innerHTML = '';
+            const badge = document.getElementById('resp-unread-badge');
+            if (badge) { badge.textContent = '0'; badge.style.display = 'none'; }
+        }
+
         // ── 1. Independent & Decoupled Sign Out ──
         // Immediately clickable upon page load, resilient against server or network failure.
         async function handleLogout(event) {
@@ -1418,14 +1437,10 @@
                 if (typeof event.stopPropagation === 'function') event.stopPropagation();
             }
 
-            // Immediately clear local session state
-            try {
-                localStorage.removeItem('cms_user');
-                localStorage.removeItem('user_role');
-                sessionStorage.clear();
-            } catch (e) {
-                console.warn('Failed to clear storage:', e);
-            }
+            // Immediately clear local session and notification caches
+            clearRespondentCaches();
+            currentUser = null;
+            try { sessionStorage.clear(); } catch (e) { console.warn('Failed to clear storage:', e); }
 
             // Provide immediate UI feedback
             if (typeof showToast === 'function') {
@@ -1601,6 +1616,7 @@
 
                 showToast('Sign in successful!');
                 if (res.user && res.user.role === 'RESPONDENT') {
+                    clearRespondentCaches();
                     currentUser = res.user;
                     if (typeof setCachedSessionUser === 'function') setCachedSessionUser(res.user);
                     document.getElementById('resp-auth-overlay').style.display = 'none';
@@ -1678,7 +1694,9 @@
                 });
 
                 showToast('Account registered successfully!');
+                clearRespondentCaches();
                 currentUser = { id: res.userId, username, email, role: 'RESPONDENT', full_name, phone, national_id_number };
+                if (typeof setCachedSessionUser === 'function') setCachedSessionUser(currentUser);
                 document.getElementById('resp-auth-overlay').style.display = 'none';
                 initPortal();
             } catch (err) {
@@ -1822,9 +1840,9 @@
 
         function renderStats(cases) {
             document.getElementById('stat-total').textContent = cases.length;
-            document.getElementById('stat-pending').textContent = cases.filter(c => c.status === 'Pending').length;
-            document.getElementById('stat-progress').textContent = cases.filter(c => c.status === 'In Progress').length;
-            document.getElementById('stat-resolved').textContent = cases.filter(c => c.status === 'Resolved').length;
+            document.getElementById('stat-pending').textContent = cases.filter(c => ['Pending', 'Filed', 'Verified', 'Sent to Respondent', 'Verified / Sent to Respondent', 'Notice Sent'].includes(c.status)).length;
+            document.getElementById('stat-progress').textContent = cases.filter(c => ['In Progress', 'Under Review', 'Scheduled'].includes(c.status)).length;
+            document.getElementById('stat-resolved').textContent = cases.filter(c => ['Resolved', 'Closed', 'Completed'].includes(c.status)).length;
         }
 
         function renderCaseList(containerId, cases) {
@@ -1848,9 +1866,9 @@
         }
 
         function statusBadgeClass(s) {
-            if (s === 'Pending') return 'badge-pending';
-            if (s === 'In Progress') return 'badge-progress';
-            if (s === 'Resolved') return 'badge-resolved';
+            if (['Pending', 'Filed', 'Pending Clerk Review'].includes(s)) return 'badge-pending';
+            if (['In Progress', 'Under Review', 'Scheduled', 'Verified', 'Sent to Respondent', 'Verified / Sent to Respondent', 'Notice Sent'].includes(s)) return 'badge-progress';
+            if (['Resolved', 'Closed', 'Completed'].includes(s)) return 'badge-resolved';
             if (s === 'Rejected') return 'badge-rejected';
             return 'badge-pending';
         }
@@ -2141,7 +2159,15 @@
 
             try {
                 const data = await apiRequest('/api/respondent/notifications');
-                const { notifications: smsLogs = [], servedNotices = [], inAppNotifications = [] } = data;
+                const myEmail = (currentUser?.email || '').trim().toLowerCase();
+                const inAppNotifications = (data.inAppNotifications || []).filter(n =>
+                    !n.recipient_email || !myEmail || String(n.recipient_email).trim().toLowerCase() === myEmail
+                );
+                const servedNotices = (data.servedNotices || []);
+                const smsLogs = (data.notifications || []).filter(s => {
+                    if (!s.recipient_phone || !String(s.recipient_phone).includes('@') || !myEmail) return true;
+                    return String(s.recipient_phone).trim().toLowerCase() === myEmail;
+                });
 
                 if (smsLogs.length === 0 && servedNotices.length === 0 && inAppNotifications.length === 0) {
                     container.innerHTML = '<div class="empty-state"><div class="big-icon">🔔</div>No notifications yet. You will be notified when a case is served to you.</div>';
@@ -2535,7 +2561,10 @@ ${closing ? '\nClosing: ' + closing : ''}`;
 async function updateUnreadBadge() {
     try {
         const data = await apiRequest('/api/respondent/notifications');
-        const unread = (data.inAppNotifications || []).filter(n => !n.is_read).length;
+        const myEmail = (currentUser?.email || '').trim().toLowerCase();
+        const unread = (data.inAppNotifications || []).filter(n =>
+            !n.is_read && (!n.recipient_email || !myEmail || String(n.recipient_email).trim().toLowerCase() === myEmail)
+        ).length;
         const badge = document.getElementById('resp-unread-badge');
         if (badge) {
             badge.textContent = unread;

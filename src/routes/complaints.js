@@ -211,35 +211,43 @@ router.post('/', requireLogin, uploadFieldsMiddleware, async (req, res) => {
 });
 
 // Get permanent filed count + live status counts (accessible to ALL logged-in roles including Citizens)
-async function _resolveSessionEmail(req) {
-    if (req.session && req.session.email) return req.session.email;
-    if (!req.session || !req.session.userId) return '';
+async function _resolveSessionUserInfo(req) {
+    const info = {
+        email: (req.session && req.session.email) ? req.session.email : '',
+        phone: '',
+        nid: ''
+    };
+    if (!req.session || !req.session.userId) return info;
     try {
-        const u = await db.get('SELECT email FROM users WHERE id = ?', [req.session.userId]);
-        if (u && u.email) {
-            req.session.email = u.email;
-            return u.email;
+        const u = await db.get('SELECT email, phone, national_id_number FROM users WHERE id = ?', [req.session.userId]);
+        if (u) {
+            info.email = u.email || info.email;
+            info.phone = u.phone || '';
+            info.nid = u.national_id_number || '';
+            if (u.email) req.session.email = u.email;
         }
     } catch (_) { }
-    return '';
+    return info;
 }
 
 router.get('/stats', requireLogin, async (req, res) => {
     try {
         const userId = req.session.userId;
         const role = req.session.role;
-        const userEmail = await _resolveSessionEmail(req);
+        const uInfo = await _resolveSessionUserInfo(req);
         const isStaff = ['ADMIN', 'CLERK', 'JUDGE'].includes((role || '').toUpperCase());
 
         const totalFiled = isStaff ? await db.getFiledCount().catch(() => 0) : 0;
         const list = await db.getAllComplaintsFromBlob({
             userId,
-            userEmail,
+            userEmail: uInfo.email,
+            userPhone: uInfo.phone,
+            userNid: uInfo.nid,
             username: req.session.username,
             role
         });
-        const pending = list.filter(c => ['Pending', 'Filed', 'Pending Clerk Review', 'Submitted'].includes(c.status)).length;
-        const inProgress = list.filter(c => ['In Progress', 'Under Review', 'Scheduled', 'Verified / Sent to Respondent'].includes(c.status)).length;
+        const pending = list.filter(c => ['Pending', 'Filed', 'Pending Clerk Review', 'Submitted', 'Verified', 'Sent to Respondent', 'Verified / Sent to Respondent', 'Notice Sent'].includes(c.status)).length;
+        const inProgress = list.filter(c => ['In Progress', 'Under Review', 'Scheduled'].includes(c.status)).length;
         const resolved = list.filter(c => c.status === 'Resolved').length;
         const total = list.length;
 
@@ -267,10 +275,12 @@ router.get('/', requireLogin, async (req, res) => {
     const region = req.query.region || '';
 
     try {
-        const userEmail = await _resolveSessionEmail(req);
+        const uInfo = await _resolveSessionUserInfo(req);
         const list = await db.getAllComplaintsFromBlob({
             userId,
-            userEmail,
+            userEmail: uInfo.email,
+            userPhone: uInfo.phone,
+            userNid: uInfo.nid,
             username: req.session.username,
             role,
             status,

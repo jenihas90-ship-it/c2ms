@@ -27,6 +27,9 @@ const DEFAULT_USERS = [
 const ALLOWED_COMPLAINT_STATUSES = [
   'Pending Clerk Review',
   'Submitted',
+  'Verified',
+  'Sent to Respondent',
+  'Notice Sent',
   'Verified / Sent to Respondent',
   'Pending',
   'In Progress',
@@ -271,11 +274,11 @@ async function _ensurePostgresSchema() {
         WHERE t.relname = 'complaints' AND c.contype = 'c'
       `);
       for (const row of checkRes.rows) {
-        if (row.def && row.def.includes('status') && (!row.def.includes('Pending Clerk Review') || !row.def.includes('Verified / Sent to Respondent'))) {
+        if (row.def && row.def.includes('status') && (!row.def.includes('Pending Clerk Review') || !row.def.includes('Verified / Sent to Respondent') || !row.def.includes('Notice Sent'))) {
           await pool.query(`ALTER TABLE complaints DROP CONSTRAINT IF EXISTS "${row.conname}"`);
         }
       }
-      const hasUpgraded = checkRes.rows.some(r => r.def && r.def.includes('Pending Clerk Review') && r.def.includes('Verified / Sent to Respondent'));
+      const hasUpgraded = checkRes.rows.some(r => r.def && r.def.includes('Pending Clerk Review') && r.def.includes('Verified / Sent to Respondent') && r.def.includes('Notice Sent'));
       if (!hasUpgraded) {
         await pool.query(`ALTER TABLE complaints ADD CONSTRAINT complaints_status_check CHECK (status IN (${statusListSql}))`);
       }
@@ -291,6 +294,7 @@ async function _ensurePostgresSchema() {
     await pool.query('CREATE INDEX IF NOT EXISTS idx_complaints_user_id ON complaints(user_id)');
     await pool.query('CREATE INDEX IF NOT EXISTS idx_complaints_complainant_email ON complaints(complainant_email)');
     await pool.query('CREATE INDEX IF NOT EXISTS idx_complaints_respondent_email ON complaints(respondent_email)');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_complaints_resp_email_norm ON complaints(LOWER(TRIM(respondent_email)))');
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS remarks (
@@ -376,13 +380,21 @@ async function _ensurePostgresSchema() {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS in_app_notifications (
         id SERIAL PRIMARY KEY,
-        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        recipient_id INTEGER,
+        recipient_email TEXT,
         message TEXT NOT NULL,
         complaint_id INTEGER REFERENCES complaints(id) ON DELETE CASCADE,
         is_read INTEGER DEFAULT 0,
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
       )
     `);
+    await pool.query('ALTER TABLE in_app_notifications ADD COLUMN IF NOT EXISTS recipient_id INTEGER');
+    await pool.query('ALTER TABLE in_app_notifications ADD COLUMN IF NOT EXISTS recipient_email TEXT');
+    try { await pool.query('ALTER TABLE in_app_notifications ALTER COLUMN user_id DROP NOT NULL'); } catch (_) { }
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON in_app_notifications(user_id)');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_notifications_recipient_id ON in_app_notifications(recipient_id)');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_notifications_recipient_email ON in_app_notifications(LOWER(TRIM(recipient_email)))');
 
     // Seed default accounts if users table is empty (concurrency-safe with ON CONFLICT DO NOTHING)
     const countRes = await pool.query('SELECT COUNT(*)::int AS cnt FROM users');
@@ -456,6 +468,9 @@ function _ensureSqliteMigrations(database) {
   for (const colDef of newCols) {
     try { database.run(`ALTER TABLE complaints ADD COLUMN ${colDef}`); } catch (_) { }
   }
+  for (const notifCol of ['recipient_id INTEGER', 'recipient_email TEXT']) {
+    try { database.run(`ALTER TABLE in_app_notifications ADD COLUMN ${notifCol}`); } catch (_) { }
+  }
 }
 
 function ensureSchema(database) {
@@ -515,7 +530,7 @@ function ensureSchema(database) {
   database.run(`CREATE TABLE IF NOT EXISTS filed_complaints_log (id INTEGER PRIMARY KEY AUTOINCREMENT, complaint_id INTEGER NOT NULL, user_id INTEGER NOT NULL, title TEXT NOT NULL, filed_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
   database.run(`CREATE TABLE IF NOT EXISTS sms_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, complaint_id INTEGER NOT NULL, recipient_phone TEXT NOT NULL, message TEXT NOT NULL, status TEXT DEFAULT 'sent', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
   database.run(`CREATE TABLE IF NOT EXISTS telegram_links (phone_number TEXT PRIMARY KEY, chat_id TEXT NOT NULL, linked_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
-  database.run(`CREATE TABLE IF NOT EXISTS in_app_notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, message TEXT NOT NULL, complaint_id INTEGER, is_read INTEGER DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
+  database.run(`CREATE TABLE IF NOT EXISTS in_app_notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, recipient_id INTEGER, recipient_email TEXT, message TEXT NOT NULL, complaint_id INTEGER, is_read INTEGER DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
 
   const cntRes = database.exec('SELECT COUNT(*) FROM users');
   const cnt = (cntRes.length > 0 && cntRes[0].values.length > 0) ? Number(cntRes[0].values[0][0]) : 0;
@@ -664,7 +679,47 @@ function _normalizeFilterValue(val) {
   return s;
 }
 
-function _matchesComplaintRoleAccess(c, { userId, userEmail, role, assignedToMe, username }) {
+function normalizePhone10(val) {
+  if (!val) return '';
+  let digits = String(val).replace(/[^\d]/g, '');
+  if (digits.startsWith('251') && digits.length >= 12) {
+    digits = '0' + digits.slice(3);
+  }
+  if (digits.length === 9 && (digits.startsWith('9') || digits.startsWith('7'))) {
+    digits = '0' + digits;
+  }
+  return digits;
+}
+
+function isRespondentPartyMatch(c, { userId, userEmail, userPhone, userNid, username } = {}) {
+  if (!c) return false;
+  const idStr = userId !== undefined && userId !== null ? String(userId) : '';
+  if (idStr && (
+    String(c.respondent_user_id || '') === idStr ||
+    String(c.respondent_id || '') === idStr ||
+    String(c.respondentId || '') === idStr
+  )) {
+    return true;
+  }
+
+  const emailNorm = userEmail ? String(userEmail).trim().toLowerCase() : '';
+  const respEmail = (c.respondent_email || c.respondentEmail || '').trim().toLowerCase();
+  if (emailNorm && respEmail && emailNorm === respEmail) return true;
+
+  const userPhones = [userPhone, username]
+    .map(normalizePhone10)
+    .filter(p => p.length === 10);
+  const compPhone = normalizePhone10(c.respondent_phone || c.respondentPhone || '');
+  if (compPhone && userPhones.includes(compPhone)) return true;
+
+  const uNid = userNid ? String(userNid).trim() : '';
+  const cNid = (c.respondent_nid_number || '').trim();
+  if (uNid && cNid && uNid === cNid) return true;
+
+  return false;
+}
+
+function _matchesComplaintRoleAccess(c, { userId, userEmail, userPhone, userNid, role, assignedToMe, username }) {
   const upperRole = role ? String(role).toUpperCase().trim() : '';
   const isUnverifiedPending = c.status === 'Pending Clerk Review' || c.status === 'Submitted';
 
@@ -685,16 +740,10 @@ function _matchesComplaintRoleAccess(c, { userId, userEmail, role, assignedToMe,
   const emailNorm = userEmail ? String(userEmail).trim().toLowerCase() : '';
   const idStr = userId !== undefined && userId !== null ? String(userId) : '';
 
-  // Respondent: only sees cases AFTER Registry Clerk approves & sends notice (never unverified Pending Clerk Review)
+  // Respondent: sees matched cases once verified/served by clerk (never Pending Clerk Review / Submitted)
   if (upperRole === 'RESPONDENT') {
     if (isUnverifiedPending) return false;
-    const respIdMatch = Boolean(idStr && (
-      String(c.respondent_user_id || '') === idStr ||
-      String(c.respondentId || '') === idStr
-    ));
-    const respEmail = (c.respondent_email || c.respondentEmail || '').trim().toLowerCase();
-    const respEmailMatch = Boolean(emailNorm && respEmail && respEmail === emailNorm);
-    return respIdMatch || respEmailMatch;
+    return isRespondentPartyMatch(c, { userId, userEmail, userPhone, userNid, username });
   }
 
   // Citizen / Complainant: sees their own complaints (including Pending Clerk Review)
@@ -714,7 +763,7 @@ function _matchesComplaintRoleAccess(c, { userId, userEmail, role, assignedToMe,
 }
 
 async function getAllComplaintsFromBlob(filters = {}) {
-  const { userId, userEmail, username, role, assignedToMe } = filters;
+  const { userId, userEmail, userPhone, userNid, username, role, assignedToMe } = filters;
   const status = _normalizeFilterValue(filters.status);
   const category = _normalizeFilterValue(filters.category);
   const region = _normalizeFilterValue(filters.region);
@@ -753,7 +802,7 @@ async function getAllComplaintsFromBlob(filters = {}) {
   query += ' ORDER BY c.created_at DESC, c.id DESC';
 
   const rows = await all(query, params);
-  return rows.filter(c => _matchesComplaintRoleAccess(c, { userId, userEmail, role, assignedToMe, username }));
+  return rows.filter(c => _matchesComplaintRoleAccess(c, { userId, userEmail, userPhone, userNid, role, assignedToMe, username }));
 }
 
 async function getComplaintFromBlob(complaintId) {
@@ -891,5 +940,7 @@ module.exports = {
   saveAttachmentBlob,
   getAttachmentBlob,
   getBlobStatus,
+  normalizePhone10,
+  isRespondentPartyMatch,
   USE_POSTGRES
 };
