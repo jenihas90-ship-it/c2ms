@@ -11,7 +11,7 @@
     <link
         href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap"
         rel="stylesheet">
-    <link rel="stylesheet" href="/css/styles.css?v=pure-white-v4">
+    <link rel="stylesheet" href="/css/styles.css?v=pure-white-v5">
 </head>
 
 <body>
@@ -32,19 +32,19 @@
             <div class="sidebar-user">
                 <div id="sidebar-avatar" class="user-avatar">👤</div>
                 <div class="user-details">
-                    <span id="sidebar-username" class="user-name">Loading...</span>
-                    <span id="sidebar-role" class="user-role-badge">Member</span>
+                    <span id="sidebar-username" class="user-name">User</span>
+                    <span id="sidebar-role" class="user-role-badge">Citizen</span>
                 </div>
             </div>
 
             <nav class="sidebar-nav">
-                <button class="nav-item" onclick="window.location.href='/dashboard.html'">
+                <button id="chat-nav-dashboard" class="nav-item" onclick="goBackToPortal()">
                     <span>📊</span> Dashboard
                 </button>
                 <button class="nav-item active">
                     <span>💬</span> Chat
                 </button>
-                <button class="nav-item complainant-only" onclick="window.location.href='/dashboard.html'">
+                <button id="chat-nav-complaints" class="nav-item" onclick="goBackToPortal()">
                     <span>📁</span> Complaints
                 </button>
             </nav>
@@ -68,20 +68,20 @@
 
             <section class="chat-hero">
                 <div class="hero-copy">
-                    <span class="hero-badge">Premium Support</span>
+                    <span class="hero-badge">Real-Time Court Support</span>
                     <h1>Chat directly with your case experts in real time.</h1>
-                    <p>Every conversation is secured, prioritized, and attached to the right ticket so your case stays on track.</p>
+                    <p>Every conversation is stored securely in the court ledger and linked to the right case ticket.</p>
                 </div>
                 <div class="hero-actions">
-                    <button class="hero-btn" onclick="window.location.href='/dashboard.html'">Return to dashboard</button>
+                    <button id="hero-return-btn" class="hero-btn" onclick="goBackToPortal()">Return to dashboard</button>
                 </div>
             </section>
 
             <section class="chat-container">
                 <aside class="chat-sidebar">
                     <div class="chat-sidebar-header">
-                        <h3>My Tickets</h3>
-                        <p class="chat-subtitle">Select a ticket to open the conversation.</p>
+                        <h3 id="chat-tickets-heading">My Tickets</h3>
+                        <p id="chat-tickets-subtitle" class="chat-subtitle">Select a ticket to open the conversation.</p>
                     </div>
                     <div id="chat-ticket-list" class="chat-ticket-list">
                         <div class="empty-list-msg">Loading tickets...</div>
@@ -94,24 +94,29 @@
                             <h3 id="chat-title">No ticket selected</h3>
                             <p id="chat-subtitle" class="chat-subtitle">Pick a ticket from the list.</p>
                         </div>
-                        <div id="chat-status-pill" class="status-badge status-pending-badge hidden">Open</div>
+                        <div style="display:flex; align-items:center; gap:0.5rem;">
+                            <span id="chat-live-indicator" class="chat-live-pill hidden">● Live (5s)</span>
+                            <div id="chat-status-pill" class="status-badge status-pending-badge hidden">Open</div>
+                        </div>
                     </div>
 
                     <div id="chat-messages" class="chat-messages">
-                        <div class="empty-list-msg">Choose a ticket to start chatting.</div>
+                        <div class="empty-list-msg">Choose a ticket from My Tickets to load conversation history and start chatting.</div>
                     </div>
 
-                    <form id="chat-form" class="chat-input-form" onsubmit="handleChatSubmit(event)">
-                        <textarea id="chat-message-input" placeholder="Write a message..." required></textarea>
-                        <button type="submit" class="remark-send-btn">Send</button>
+                    <form id="chat-form" class="chat-input-form">
+                        <textarea id="chat-message-input" placeholder="Select a ticket first to write a message..." disabled required></textarea>
+                        <button id="chat-send-btn" type="submit" class="remark-send-btn" disabled>Send</button>
                     </form>
                 </section>
             </section>
         </main>
     </div>
 
-    <script src="/js/utils.js"></script>
-    <script src="/js/chat.js"></script>
+    <div id="toast" class="toast hidden"></div>
+
+    <script src="/js/utils.js?v=7"></script>
+    <script src="/js/chat.js?v=2"></script>
 </body>
 
 </html>

@@ -396,6 +396,20 @@ async function _ensurePostgresSchema() {
     await pool.query('CREATE INDEX IF NOT EXISTS idx_notifications_recipient_id ON in_app_notifications(recipient_id)');
     await pool.query('CREATE INDEX IF NOT EXISTS idx_notifications_recipient_email ON in_app_notifications(LOWER(TRIM(recipient_email)))');
 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS chat_messages (
+        id SERIAL PRIMARY KEY,
+        complaint_id INTEGER NOT NULL REFERENCES complaints(id) ON DELETE CASCADE,
+        sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        sender_name TEXT NOT NULL,
+        sender_role TEXT NOT NULL,
+        message TEXT NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_chat_messages_complaint ON chat_messages(complaint_id, created_at)');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(created_at DESC)');
+
     // Seed default accounts if users table is empty (concurrency-safe with ON CONFLICT DO NOTHING)
     const countRes = await pool.query('SELECT COUNT(*)::int AS cnt FROM users');
     const existingCount = countRes.rows[0]?.cnt ?? 0;
@@ -471,6 +485,9 @@ function _ensureSqliteMigrations(database) {
   for (const notifCol of ['recipient_id INTEGER', 'recipient_email TEXT']) {
     try { database.run(`ALTER TABLE in_app_notifications ADD COLUMN ${notifCol}`); } catch (_) { }
   }
+  try {
+    database.run(`CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, complaint_id INTEGER NOT NULL, sender_id INTEGER NOT NULL, sender_name TEXT NOT NULL, sender_role TEXT NOT NULL, message TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
+  } catch (_) { }
 }
 
 function ensureSchema(database) {
@@ -531,6 +548,7 @@ function ensureSchema(database) {
   database.run(`CREATE TABLE IF NOT EXISTS sms_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, complaint_id INTEGER NOT NULL, recipient_phone TEXT NOT NULL, message TEXT NOT NULL, status TEXT DEFAULT 'sent', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
   database.run(`CREATE TABLE IF NOT EXISTS telegram_links (phone_number TEXT PRIMARY KEY, chat_id TEXT NOT NULL, linked_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
   database.run(`CREATE TABLE IF NOT EXISTS in_app_notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, recipient_id INTEGER, recipient_email TEXT, message TEXT NOT NULL, complaint_id INTEGER, is_read INTEGER DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
+  database.run(`CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, complaint_id INTEGER NOT NULL, sender_id INTEGER NOT NULL, sender_name TEXT NOT NULL, sender_role TEXT NOT NULL, message TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
 
   const cntRes = database.exec('SELECT COUNT(*) FROM users');
   const cnt = (cntRes.length > 0 && cntRes[0].values.length > 0) ? Number(cntRes[0].values[0][0]) : 0;
