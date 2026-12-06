@@ -145,15 +145,16 @@ router.post('/adjudicate', requireRole(['JUDGE']), async (req, res) => {
 // Judge sends ongoing updates, hearing dates, interim rulings, or messages to Complainant & Respondent
 router.post('/case/:id/notify', requireRole(['JUDGE']), async (req, res) => {
     const complaintId = req.params.id;
-    const { recipient_target, update_type, subject, message, hearing_date, hearing_time, courtroom } = req.body;
+    const { recipient_target, recipientTarget, target: rawTarget, update_type, subject, message, hearing_date, hearing_time, courtroom } = req.body;
 
     if (!message || String(message).trim() === '') {
         return res.status(400).json({ error: 'Notification message cannot be empty.' });
     }
 
+    const rawRecipientChoice = recipient_target !== undefined ? recipient_target : (recipientTarget !== undefined ? recipientTarget : rawTarget);
     const allowedTargets = ['both', 'complainant', 'respondent'];
-    const target = allowedTargets.includes(String(recipient_target || '').toLowerCase())
-        ? String(recipient_target).toLowerCase()
+    const target = allowedTargets.includes(String(rawRecipientChoice || '').trim().toLowerCase())
+        ? String(rawRecipientChoice).trim().toLowerCase()
         : 'both';
     const cleanType = (update_type || 'Case Update').trim();
 

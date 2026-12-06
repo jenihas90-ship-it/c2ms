@@ -1455,6 +1455,8 @@ function triggerSearch() {
 // Clear active system session
 async function handleLogout() {
     if (typeof clearCachedSessionUser === 'function') clearCachedSessionUser();
+    const nl = document.getElementById('notif-list');
+    if (nl) nl.innerHTML = '';
     try {
         await apiRequest('/api/auth/logout', { method: 'POST' });
         showToast('Logging out...');
@@ -1990,7 +1992,11 @@ function startNotificationPolling() {
 
 async function fetchNotifications() {
     try {
-        const notifications = await apiRequest('/api/notifications');
+        const rawNotifs = await apiRequest('/api/notifications');
+        const myEmail = (currentUser?.email || '').trim().toLowerCase();
+        const notifications = (Array.isArray(rawNotifs) ? rawNotifs : []).filter(n =>
+            !n.recipient_email || !myEmail || String(n.recipient_email).trim().toLowerCase() === myEmail
+        );
         const unreadBadge = document.getElementById('unread-count');
         const notifList = document.getElementById('notif-list');
 
@@ -2068,7 +2074,7 @@ async function openJudgeNotifyModal() {
             '<div style="text-align:left; font-size:0.88rem;">' +
             '  <label style="font-weight:600; display:block; margin-bottom:4px;">Send To:</label>' +
             '  <select id="jn-recipient" class="swal2-input" style="margin:0 0 12px; width:100%;">' +
-            '    <option value="both">Both Complainant &amp; Respondent</option>' +
+            '    <option value="both" selected>Both (Complainant &amp; Respondent)</option>' +
             '    <option value="complainant">Complainant Only</option>' +
             '    <option value="respondent">Respondent Only</option>' +
             '  </select>' +
@@ -2121,7 +2127,15 @@ async function openJudgeNotifyModal() {
             method: 'POST',
             body: JSON.stringify(formValues)
         });
-        showToast(res.message || 'Notification sent (in-app & email)!');
+        const d = res.delivery || {};
+        if (formValues.recipient_target === 'both') {
+            const parts = [];
+            parts.push('Complainant: ' + (d.complainantInApp ? 'in-app ✓' : 'no in-app') + (d.complainantEmailSent ? ' & email ✓' : (d.complainantEmail ? ' (email failed/skipped)' : ' (no email)')));
+            parts.push('Respondent: ' + (d.respondentInApp ? 'in-app ✓' : 'no in-app') + (d.respondentEmailSent ? ' & email ✓' : (d.respondentEmail ? ' (email failed/skipped)' : ' (no email)')));
+            showToast('Sent to Both — ' + parts.join(' | '));
+        } else {
+            showToast(res.message || 'Notification sent (in-app & email)!');
+        }
         await openDetailsInspector(currentComplaintId);
         await refreshDashboardData(true);
     } catch (err) {
