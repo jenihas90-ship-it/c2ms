@@ -54,7 +54,8 @@ const TABLES_WITH_SERIAL_ID = new Set([
   'case_orders',
   'filed_complaints_log',
   'sms_logs',
-  'in_app_notifications'
+  'in_app_notifications',
+  'chat_messages'
 ]);
 
 // Local dev SQLite fallback state (only used when DATABASE_URL is absent on local dev)
